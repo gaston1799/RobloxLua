@@ -1,12 +1,12 @@
 {
   "userId": 1942485591,
   "displayName": "Levi",
-  "status": "online",
-  "placeId": null,
-  "jobId": null,
-  "join": null,
+  "status": "in-game",
+  "placeId": 5712833750,
+  "jobId": "4f18f935-94be-4822-8940-4c1a4d40e89f",
+  "join": "roblox://placeId=5712833750&gameInstanceId=4f18f935-94be-4822-8940-4c1a4d40e89f",
   "follow": "roblox://followUserId=1942485591",
-  "web": null,
-  "location": "Website",
-  "updatedAt": 1796444927013
+  "web": "https://www.roblox.com/games/start?placeId=5712833750&gameInstanceId=4f18f935-94be-4822-8940-4c1a4d40e89f",
+  "location": "Animal Simulator [🦖 DUNGEONS & DINOS]",
+  "updatedAt": 1796445046934
 }
