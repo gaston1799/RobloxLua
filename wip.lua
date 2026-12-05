@@ -299,11 +299,11 @@ local function publishRoster()
     local members = {}
     for id, index in pairs(team) do members[tostring(id)] = index end
     if not teamLeader or team[teamLeader] == nil then
-        coordination.status = "Select a leader with an index first"
+        coordination.publishStatus = "Select a leader AND give that account an index first"
         return
     end
     local response, err = teamRequest("POST", "/roster", { leader = tostring(teamLeader), members = members })
-    coordination.status = response and "Roster saved" or err
+    coordination.publishStatus = response and "Roster published" or ("Publish failed: " .. tostring(err))
     if response then coordination.editing = false end
 end
 
@@ -616,7 +616,14 @@ local function buildTeamUI()
             coordination.status = "No writefile: connection will not persist"
         end
     end)
-    action(295, "Publish selected roster", function() task.spawn(publishRoster) end)
+    action(295, "Publish selected roster", function()
+        coordination.publishStatus = "Publishing..."
+        task.spawn(function()
+            local ok, err = pcall(publishRoster)
+            if not ok then coordination.publishStatus = "Publish error: " .. tostring(err) end
+            print("[WIP team] " .. tostring(coordination.publishStatus))
+        end)
+    end)
     local info = Instance.new("TextLabel")
     info.Size = UDim2.new(1, -10, 0, 65)
     info.Position = UDim2.new(0, 5, 0, 328)
@@ -631,6 +638,7 @@ local function buildTeamUI()
     spawn(function()
         while gui.Parent do
             info.Text = "Team: " .. coordination.status .. (coordination.editing and " (unsaved roster)" or "")
+                .. (coordination.publishStatus and ("\n" .. coordination.publishStatus) or "")
             wait(3)
             refresh()
         end
