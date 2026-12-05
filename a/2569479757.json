@@ -1,12 +1,12 @@
 {
   "userId": 2569479757,
   "displayName": "LC_betrayed",
-  "status": "in-game",
-  "placeId": 73535452172577,
-  "jobId": "2579c9be-890d-42ff-b248-37d40de57444",
-  "join": "roblox://placeId=73535452172577&gameInstanceId=2579c9be-890d-42ff-b248-37d40de57444",
+  "status": "offline",
+  "placeId": null,
+  "jobId": null,
+  "join": null,
   "follow": "roblox://followUserId=2569479757",
-  "web": "https://www.roblox.com/games/start?placeId=73535452172577&gameInstanceId=2579c9be-890d-42ff-b248-37d40de57444",
-  "location": "Relaxing Nature Obby",
-  "updatedAt": 1796503241756
+  "web": null,
+  "location": "Website",
+  "updatedAt": 1796503272883
 }
