@@ -1,12 +1,12 @@
 {
   "userId": 3198943007,
   "displayName": "IIxXxTerminatorxXxII",
-  "status": "offline",
-  "placeId": null,
-  "jobId": null,
-  "join": null,
+  "status": "in-game",
+  "placeId": 5712833750,
+  "jobId": "e5f909ec-e452-401a-a933-7ab6669e084e",
+  "join": "roblox://placeId=5712833750&gameInstanceId=e5f909ec-e452-401a-a933-7ab6669e084e",
   "follow": "roblox://followUserId=3198943007",
-  "web": null,
-  "location": "Website",
-  "updatedAt": 1796511849101
+  "web": "https://www.roblox.com/games/start?placeId=5712833750&gameInstanceId=e5f909ec-e452-401a-a933-7ab6669e084e",
+  "location": "Animal Simulator [🦖 DUNGEONS & DINOS]",
+  "updatedAt": 1796512269101
 }
