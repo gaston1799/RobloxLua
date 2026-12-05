@@ -1455,6 +1455,14 @@ local loopConnection = nil
 local espAccum = 0
 local controlAccum = 0
 local stuckCheckAccum = 0
+local movementPaused = false
+
+local function pauseMovement(humanoid, root)
+    if not movementPaused then
+        movementPaused = true
+        if humanoid and root then humanoid:MoveTo(root.Position) end
+    end
+end
 
 local function cleanupWipInstances()
     for _, name in ipairs(WIP_ARROW_NAMES) do
@@ -1473,9 +1481,7 @@ local function step(dt)
         currentGoal = nil
         disarmWeaponTouch()
         releaseCamera()
-        if humanoid and root then
-            humanoid:MoveTo(root.Position)
-        end
+        pauseMovement(humanoid, root)
         clearAllESP()
         return
     end
@@ -1493,7 +1499,7 @@ local function step(dt)
         currentGoal = nil
         disarmWeaponTouch()
         releaseCamera()
-        if humanoid then humanoid:MoveTo(root.Position) end
+        pauseMovement(humanoid, root)
         espAccum = espAccum + dt
         if espAccum >= CFG.espInterval then
             espAccum = 0
@@ -1501,6 +1507,7 @@ local function step(dt)
         end
         return
     end
+    movementPaused = false
 
     -- decide goal
     if origin and humanoid and humanoid.Health > 0 then
