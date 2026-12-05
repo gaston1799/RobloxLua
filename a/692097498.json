@@ -1,12 +1,12 @@
 {
   "userId": 692097498,
   "displayName": "DA_Zama",
-  "status": "online",
-  "placeId": null,
-  "jobId": null,
-  "join": null,
+  "status": "in-game",
+  "placeId": 189707,
+  "jobId": "d198f8c1-9082-4c47-824b-b09669fedfce",
+  "join": "roblox://placeId=189707&gameInstanceId=d198f8c1-9082-4c47-824b-b09669fedfce",
   "follow": "roblox://followUserId=692097498",
-  "web": null,
-  "location": "Website",
-  "updatedAt": 1796500145494
+  "web": "https://www.roblox.com/games/start?placeId=189707&gameInstanceId=d198f8c1-9082-4c47-824b-b09669fedfce",
+  "location": "Natural Disaster Survival",
+  "updatedAt": 1796500325465
 }
