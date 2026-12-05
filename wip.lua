@@ -872,38 +872,37 @@ end
 
 local circleActive = {}   -- part -> { pos, radius }
 local circleGhosts = {}   -- list of { pos, radius, goneAt }
+local nextCircleScan = 0
 
 local function isCirclePart(part)
-    if not part:IsA("BasePart") or part:IsA("MeshPart") then return false end
+    if not part:IsA("Part") then return false end
     return part.Shape == Enum.PartType.Cylinder or part.Shape == Enum.PartType.Ball
 end
 
-local function initDodgeWatch()
+local function refreshCircleZones()
+    local now = os.clock()
+    if now < nextCircleScan then return end
+    nextCircleScan = now + 0.1
     local bossFX = Workspace:FindFirstChild("BossFXLocal")
-    if not bossFX then return end
-
-    track(bossFX.DescendantAdded:Connect(function(inst)
-        if isCirclePart(inst) then
-            circleActive[inst] = { pos = inst.Position, radius = inst.Size.X / 2 }
+    local seen = {}
+    if bossFX then
+        for _, part in ipairs(bossFX:GetDescendants()) do
+            if isCirclePart(part) and part.Transparency < 0.99 then
+                seen[part] = true
+                circleActive[part] = { pos = part.Position, radius = part.Size.X / 2 }
+            end
         end
-    end))
-
-    track(bossFX.DescendantRemoving:Connect(function(inst)
-        local info = circleActive[inst]
-        if info then
-            circleGhosts[#circleGhosts + 1] = { pos = info.pos, radius = info.radius, goneAt = os.clock() }
-            circleActive[inst] = nil
-        end
-    end))
-
-    for _, d in ipairs(bossFX:GetDescendants()) do
-        if isCirclePart(d) then
-            circleActive[d] = { pos = d.Position, radius = d.Size.X / 2 }
+    end
+    for part, info in pairs(circleActive) do
+        if not seen[part] then
+            circleGhosts[#circleGhosts + 1] = { pos = info.pos, radius = info.radius, goneAt = now }
+            circleActive[part] = nil
         end
     end
 end
 
 local function getDodgeGoal(pos)
+    refreshCircleZones()
     -- prune expired ghosts
     local now = os.clock()
     local kept = {}
@@ -943,6 +942,22 @@ local function getDodgeGoal(pos)
         kind = "dodge",
         pos = Vector3.new(best.center.X + away.X * best.safeR, pos.Y, best.center.Z + away.Z * best.safeR),
     }
+end
+
+local function pathCrossesCircle(from, target)
+    local ax, az = from.X, from.Z
+    local dx, dz = target.X - ax, target.Z - az
+    local lengthSquared = dx * dx + dz * dz
+    local function crosses(info)
+        local cx, cz = info.pos.X - ax, info.pos.Z - az
+        local t = lengthSquared > 0 and math.clamp((cx * dx + cz * dz) / lengthSquared, 0, 1) or 0
+        local x, z = cx - t * dx, cz - t * dz
+        local radius = info.radius + CFG.dodgeMargin
+        return x * x + z * z < radius * radius
+    end
+    for _, info in pairs(circleActive) do if crosses(info) then return true end end
+    for _, info in ipairs(circleGhosts) do if crosses(info) then return true end end
+    return false
 end
 
 -- ===== GOAL DECISION =====
@@ -1259,9 +1274,16 @@ local function controlBot(humanoid, root)
 
     if not humanoid or not root then return end
 
-    if os.clock() < recoveryUntil and recoveryDir then
-        humanoid:MoveTo(root.Position + recoveryDir * CFG.stuckSideStep)
+    if currentGoal and currentGoal.kind == "dodge_wait" then
+        humanoid:MoveTo(root.Position)
         return
+    end
+    if currentGoal and currentGoal.kind ~= "dodge" and os.clock() < recoveryUntil and recoveryDir then
+        local recoveryTarget = root.Position + recoveryDir * CFG.stuckSideStep
+        if not pathCrossesCircle(root.Position, recoveryTarget) then
+            humanoid:MoveTo(recoveryTarget)
+            return
+        end
     end
 
     if currentGoal and currentGoal.pos then
@@ -1761,6 +1783,9 @@ local function step(dt)
     else
         currentGoal = nil
     end
+    if currentGoal and currentGoal.kind ~= "dodge" and root and pathCrossesCircle(root.Position, currentGoal.pos) then
+        currentGoal = { kind = "dodge_wait", pos = root.Position }
+    end
     coordination.phase = currentGoal and currentGoal.kind or (followEnabled and "idle: no target" or "idle: follow off")
 
     -- keep the weapon touch watcher armed only while chasing a weapon
@@ -1771,7 +1796,7 @@ local function step(dt)
     end
 
     -- attack my assigned enemy when in melee range (skip while dodging)
-    if not (currentGoal and currentGoal.kind == "dodge") then
+    if not (currentGoal and (currentGoal.kind == "dodge" or currentGoal.kind == "dodge_wait")) then
         doAttack(myEnemy(), root)
     end
 
@@ -1791,7 +1816,7 @@ local function step(dt)
     end
 
     -- mouse click enemies (toggle)
-    if clickTargetInRange and not (currentGoal and currentGoal.kind == "dodge") then
+    if clickTargetInRange and not (currentGoal and (currentGoal.kind == "dodge" or currentGoal.kind == "dodge_wait")) then
             local now = os.clock()
             if now - lastClick >= CFG.clickInterval then
                 lastClick = now
@@ -1815,7 +1840,7 @@ local function step(dt)
     stuckCheckAccum = stuckCheckAccum + dt
     if stuckCheckAccum >= CFG.stuckCheckInterval then
         stuckCheckAccum = 0
-        if currentGoal and currentGoal.pos and root and humanoid then
+        if currentGoal and currentGoal.kind ~= "dodge_wait" and currentGoal.pos and root and humanoid then
             local pos = root.Position
             if lastPos then
                 local moved = (pos - lastPos).Magnitude
@@ -1867,7 +1892,6 @@ local function start()
     initControls()
     buildArrow()
     initZoneWatch()
-    initDodgeWatch()
     if LocalPlayer.Character then watchWalkSpeed(LocalPlayer.Character) end
     espAccum = 0
     controlAccum = 0
