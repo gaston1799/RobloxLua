@@ -1,12 +1,12 @@
 {
   "userId": 2649105151,
   "displayName": "Bl00dromanc3",
-  "status": "in-game",
-  "placeId": 7041939546,
-  "jobId": "ed3c42ce-9f46-410b-9a29-672c68caa836",
-  "join": "roblox://placeId=7041939546&gameInstanceId=ed3c42ce-9f46-410b-9a29-672c68caa836",
+  "status": "online",
+  "placeId": null,
+  "jobId": null,
+  "join": null,
   "follow": "roblox://followUserId=2649105151",
-  "web": "https://www.roblox.com/games/start?placeId=7041939546&gameInstanceId=ed3c42ce-9f46-410b-9a29-672c68caa836",
-  "location": "Catalog Avatar Creator",
-  "updatedAt": 1796500295459
+  "web": null,
+  "location": "Website",
+  "updatedAt": 1796500388431
 }
