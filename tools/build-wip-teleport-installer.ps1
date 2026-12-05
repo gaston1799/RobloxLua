@@ -13,6 +13,12 @@ local chunk, compileError = loadstring(source)
 if not chunk then warn("[WIP installer] Compile failed: " .. tostring(compileError)); return end
 local ok, err = pcall(writefile, "robloxlua-wip-teleport.lua", source)
 if not ok then warn("[WIP installer] Write failed: " .. tostring(err)); return end
+local env = type(getgenv) == "function" and getgenv() or _G
+local core = game:GetService("CoreGui")
+if core:FindFirstChild("wipStatus") and type(env.WipStop) ~= "function" then
+    warn("[WIP installer] Updated copy saved. An older WIP is running without a stop hook; leave and rejoin once, then run this installer again if needed.")
+    return
+end
 print("[WIP installer] Saved local teleport copy; starting WIP.")
 chunk()
 '@

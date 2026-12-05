@@ -80,6 +80,15 @@ local Workspace  = game:GetService("Workspace")
 local RunService = game:GetService("RunService")
 
 local LocalPlayer = Players.LocalPlayer
+local lifecycleEnv = type(getgenv) == "function" and getgenv() or _G
+local priorStop = lifecycleEnv.WipStop
+if type(priorStop) == "function" then pcall(priorStop) end
+local lifecycleConnections = {}
+local function track(connection)
+    lifecycleConnections[#lifecycleConnections + 1] = connection
+    return connection
+end
+local stopWip
 
 -- ===== STATE =====
 local botEnabled = true     -- master toggle
@@ -317,12 +326,12 @@ local function requestRosterPublish()
 end
 
 local function startCoordination()
-    TeleportService.TeleportInitFailed:Connect(function(player, result, message)
+    track(TeleportService.TeleportInitFailed:Connect(function(player, result, message)
         if teamEnv.WipCoordinationGeneration == coordinationGeneration and player == LocalPlayer then
             coordination.joinStatus = "Join failed: " .. tostring(result) .. " " .. tostring(message)
             warn("[WIP team] Join failed: " .. tostring(result) .. " " .. tostring(message))
         end
-    end)
+    end))
     task.spawn(function()
         local startupAt = os.clock()
         while teamEnv.WipCoordinationGeneration == coordinationGeneration do
@@ -675,12 +684,12 @@ local function initZoneWatch()
     local bossFX = Workspace:FindFirstChild(CFG.bossFxFolder)
     if not bossFX then return end
 
-    bossFX.DescendantAdded:Connect(function(inst)
+    track(bossFX.DescendantAdded:Connect(function(inst)
         if isZonePart(inst) then activeZones[inst] = true end
-    end)
-    bossFX.DescendantRemoving:Connect(function(inst)
+    end))
+    track(bossFX.DescendantRemoving:Connect(function(inst)
         activeZones[inst] = nil
-    end)
+    end))
 
     for _, d in ipairs(bossFX:GetDescendants()) do
         if isZonePart(d) then activeZones[d] = true end
@@ -830,19 +839,19 @@ local function initDodgeWatch()
     local bossFX = Workspace:FindFirstChild("BossFXLocal")
     if not bossFX then return end
 
-    bossFX.DescendantAdded:Connect(function(inst)
+    track(bossFX.DescendantAdded:Connect(function(inst)
         if isCirclePart(inst) then
             circleActive[inst] = { pos = inst.Position, radius = inst.Size.X / 2 }
         end
-    end)
+    end))
 
-    bossFX.DescendantRemoving:Connect(function(inst)
+    track(bossFX.DescendantRemoving:Connect(function(inst)
         local info = circleActive[inst]
         if info then
             circleGhosts[#circleGhosts + 1] = { pos = info.pos, radius = info.radius, goneAt = os.clock() }
             circleActive[inst] = nil
         end
-    end)
+    end))
 
     for _, d in ipairs(bossFX:GetDescendants()) do
         if isCirclePart(d) then
@@ -1294,12 +1303,24 @@ local function initControls()
         aimClickEnabled = not aimClickEnabled
         updateStatus()
     end)
+    local stopButton = Instance.new("TextButton")
+    stopButton.Size = UDim2.new(0, 120, 0, 25)
+    stopButton.Position = UDim2.new(0, 198, 0, 24)
+    stopButton.Text = "[U] Stop WIP"
+    stopButton.TextColor3 = Color3.new(1, 1, 1)
+    stopButton.BackgroundColor3 = Color3.fromRGB(140, 45, 45)
+    stopButton.Parent = panel
+    stopButton.MouseButton1Click:Connect(function() if stopWip then stopWip() end end)
     updateStatus()
 
     if inputConnection then inputConnection:Disconnect() end
     inputConnection = UserInputService.InputBegan:Connect(function(input)
         if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
         if UserInputService:GetFocusedTextBox() then return end
+        if input.KeyCode == Enum.KeyCode.U then
+            if stopWip then stopWip() end
+            return
+        end
         if input.KeyCode == Enum.KeyCode.O then
             requestRosterPublish()
             return
@@ -1642,6 +1663,30 @@ local function start()
     loopConnection = RunService.RenderStepped:Connect(step)
 end
 
+stopWip = function()
+    teamEnv.WipCoordinationGeneration = coordinationGeneration + 1
+    if loopConnection then loopConnection:Disconnect(); loopConnection = nil end
+    if inputConnection then inputConnection:Disconnect(); inputConnection = nil end
+    for _, connection in ipairs(lifecycleConnections) do connection:Disconnect() end
+    disarmWeaponTouch()
+    clearAllESP()
+    releaseCamera()
+    cleanupWipInstances()
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    if hum and root then hum:MoveTo(root.Position) end
+    if attackHeld and type(keyrelease) == "function" then pcall(keyrelease, CFG.attackKey) end
+    local core = game:GetService("CoreGui")
+    for _, name in ipairs({"wipTeamUI", "wipStatus"}) do
+        local gui = core:FindFirstChild(name)
+        if gui then gui:Destroy() end
+    end
+    if lifecycleEnv.WipStop == stopWip then lifecycleEnv.WipStop = nil end
+    print("[WIP] Stopped current copy.")
+end
+lifecycleEnv.WipStop = stopWip
+
 -- Queue the locally installed copy for the next server in this experience.
 -- Run tools/install-wip-teleport.lua after changes to refresh that copy.
 local function queueWipTeleport()
@@ -1692,6 +1737,6 @@ queueWipTeleport()
 startCoordination()
 
 -- Re-attach character-dependent visuals after a respawn (soft teleport).
-LocalPlayer.CharacterAdded:Connect(function()
+track(LocalPlayer.CharacterAdded:Connect(function()
     currentMapLabelChar = nil
-end)
+end))
