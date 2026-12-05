@@ -1,12 +1,12 @@
 {
   "userId": 4375764862,
   "displayName": "Samxxz",
-  "status": "online",
-  "placeId": null,
-  "jobId": null,
-  "join": null,
+  "status": "in-game",
+  "placeId": 142823291,
+  "jobId": "23ac7c68-75ea-497f-a292-ec5a1c30a3fe",
+  "join": "roblox://placeId=142823291&gameInstanceId=23ac7c68-75ea-497f-a292-ec5a1c30a3fe",
   "follow": "roblox://followUserId=4375764862",
-  "web": null,
-  "location": "Website",
-  "updatedAt": 1796508367946
+  "web": "https://www.roblox.com/games/start?placeId=142823291&gameInstanceId=23ac7c68-75ea-497f-a292-ec5a1c30a3fe",
+  "location": "Murder Mystery 2",
+  "updatedAt": 1796508548061
 }
