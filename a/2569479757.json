@@ -1,12 +1,12 @@
 {
   "userId": 2569479757,
   "displayName": "LC_betrayed",
-  "status": "in-game",
-  "placeId": 17556820024,
-  "jobId": "1373d056-5888-4423-a592-91f34b537381",
-  "join": "roblox://placeId=17556820024&gameInstanceId=1373d056-5888-4423-a592-91f34b537381",
+  "status": "offline",
+  "placeId": null,
+  "jobId": null,
+  "join": null,
   "follow": "roblox://followUserId=2569479757",
-  "web": "https://www.roblox.com/games/start?placeId=17556820024&gameInstanceId=1373d056-5888-4423-a592-91f34b537381",
-  "location": "Untitled Fling Game",
-  "updatedAt": 1796489136898
+  "web": null,
+  "location": "Website",
+  "updatedAt": 1796489167297
 }
