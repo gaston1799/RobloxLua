@@ -307,6 +307,15 @@ local function publishRoster()
     if response then coordination.editing = false end
 end
 
+local function requestRosterPublish()
+    coordination.publishStatus = "Publishing..."
+    task.spawn(function()
+        local ok, err = pcall(publishRoster)
+        if not ok then coordination.publishStatus = "Publish error: " .. tostring(err) end
+        print("[WIP team] " .. tostring(coordination.publishStatus))
+    end)
+end
+
 local function startCoordination()
     TeleportService.TeleportInitFailed:Connect(function(player, result, message)
         if teamEnv.WipCoordinationGeneration == coordinationGeneration and player == LocalPlayer then
@@ -616,14 +625,7 @@ local function buildTeamUI()
             coordination.status = "No writefile: connection will not persist"
         end
     end)
-    action(295, "Publish selected roster", function()
-        coordination.publishStatus = "Publishing..."
-        task.spawn(function()
-            local ok, err = pcall(publishRoster)
-            if not ok then coordination.publishStatus = "Publish error: " .. tostring(err) end
-            print("[WIP team] " .. tostring(coordination.publishStatus))
-        end)
-    end)
+    action(295, "Publish roster [O]", requestRosterPublish)
     local info = Instance.new("TextLabel")
     info.Size = UDim2.new(1, -10, 0, 65)
     info.Position = UDim2.new(0, 5, 0, 328)
@@ -636,11 +638,15 @@ local function buildTeamUI()
     refresh()
 
     spawn(function()
+        local lastRefresh = os.clock()
         while gui.Parent do
             info.Text = "Team: " .. coordination.status .. (coordination.editing and " (unsaved roster)" or "")
                 .. (coordination.publishStatus and ("\n" .. coordination.publishStatus) or "")
-            wait(3)
-            refresh()
+            wait(0.5)
+            if os.clock() - lastRefresh >= 3 then
+                refresh()
+                lastRefresh = os.clock()
+            end
         end
     end)
 end
@@ -1280,6 +1286,10 @@ local function initControls()
     inputConnection = UserInputService.InputBegan:Connect(function(input)
         if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
         if UserInputService:GetFocusedTextBox() then return end
+        if input.KeyCode == Enum.KeyCode.O then
+            requestRosterPublish()
+            return
+        end
         if input.KeyCode == CFG.keyToggleMaster then
             botEnabled = not botEnabled
             updateStatus()
