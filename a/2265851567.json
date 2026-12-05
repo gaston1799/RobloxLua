@@ -1,12 +1,12 @@
 {
   "userId": 2265851567,
   "displayName": "Spade",
-  "status": "online",
-  "placeId": null,
-  "jobId": null,
-  "join": null,
+  "status": "in-game",
+  "placeId": 121482018726795,
+  "jobId": "d688977f-f328-4f1d-8173-01c3c0167795",
+  "join": "roblox://placeId=121482018726795&gameInstanceId=d688977f-f328-4f1d-8173-01c3c0167795",
   "follow": "roblox://followUserId=2265851567",
-  "web": null,
-  "location": "Website",
-  "updatedAt": 1796458730987
+  "web": "https://www.roblox.com/games/start?placeId=121482018726795&gameInstanceId=d688977f-f328-4f1d-8173-01c3c0167795",
+  "location": "FIGHT 999999 NOOBS",
+  "updatedAt": 1796461913058
 }
