@@ -56,6 +56,8 @@ class TeamTest(unittest.TestCase):
         self.assertEqual(beat('2', 'a'), 200)
         self.assertTrue(self.request('/state')[1]['all_ready'])
         self.assertEqual(set(self.request('/state')[1]['presence']), {'1', '2'})
+        self.assertEqual(self.request('/heartbeat', {"user_id": "1", "place": 123, "job": "a", "ready": True, "debug": {"bot": True, "follow": True, "phase": "follow"}})[0], 200)
+        self.assertEqual(self.request('/state')[1]['presence']['1']['debug']['phase'], 'follow')
         coordinator.presence['1']['at'] -= 21
         self.assertFalse(self.request('/state')[1]['all_ready'])
         self.assertNotIn('1', self.request('/state')[1]['presence'])

@@ -94,7 +94,11 @@ class Handler(BaseHTTPRequestHandler):
                     place, job, ready = data.get("place"), data.get("job"), data.get("ready")
                     if uid not in roster["members"] or type(place) is not int or place <= 0 or not isinstance(job, str) or not 1 <= len(job) <= 100 or type(ready) is not bool:
                         raise ValueError("invalid or unregistered heartbeat")
-                    presence[uid] = {"place": place, "job": job, "ready": ready, "at": time.monotonic()}
+                    debug = data.get("debug")
+                    if debug is not None:
+                        if not isinstance(debug, dict) or type(debug.get("bot")) is not bool or type(debug.get("follow")) is not bool or not isinstance(debug.get("phase"), str) or len(debug["phase"]) > 100:
+                            raise ValueError("invalid debug status")
+                    presence[uid] = {"place": place, "job": job, "ready": ready, "at": time.monotonic(), "debug": debug}
                 else:
                     return self.reply(404, {"error": "not found"})
             self.reply(200, {"ok": True})

@@ -375,6 +375,7 @@ local function startCoordination()
                         local loaded = char and char:FindFirstChild("HumanoidRootPart") ~= nil and hum ~= nil and hum.Health > 0
                         local heartbeat, hbErr = teamRequest("POST", "/heartbeat", {
                             user_id = tostring(LocalPlayer.UserId), place = game.PlaceId, job = game.JobId, ready = not not loaded,
+                            debug = { bot = botEnabled, follow = followEnabled, phase = coordination.phase or "starting" },
                         })
                         local present = true
                         for id in pairs(received) do
@@ -523,6 +524,7 @@ local function getFollowTarget()
         end
     end
     if #candidates == 0 then return nil end
+    if #candidates == 1 then return candidates[1] end
     return pickMine(candidates, function(p) return tostring(p.UserId) end)
 end
 
@@ -687,6 +689,7 @@ local function buildTeamUI()
                 .. (coordination.publishStatus and ("\n" .. coordination.publishStatus) or "")
                 .. (coordination.joinStatus and ("\n" .. coordination.joinStatus) or "")
                 .. (coordination.dungeonStatus and ("\n" .. coordination.dungeonStatus) or "")
+                .. (coordination.phase and ("\nGoal: " .. coordination.phase) or "")
             wait(0.5)
             if os.clock() - lastRefresh >= 3 then
                 refresh()
@@ -1673,6 +1676,7 @@ local function step(dt)
     local humanoid = char and char:FindFirstChildOfClass("Humanoid") or nil
 
     if not botEnabled or (coordination.waitForTeam and coordination.url ~= "" and coordination.token ~= "") then
+        coordination.phase = not botEnabled and "bot paused" or "waiting for team after teleport"
         hideArrow()
         currentGoal = nil
         disarmWeaponTouch()
@@ -1694,6 +1698,7 @@ local function step(dt)
 
     local pad = dungeonEntrancePart()
     if origin and humanoid and isOutsideDungeon(root, pad) then
+        coordination.phase = autoDungeonEnabled and "dungeon entrance" or "unknown map; dungeon off"
         moveToDungeonPad(root, humanoid, pad, dt)
         espAccum = espAccum + dt
         if espAccum >= CFG.espInterval then
@@ -1711,6 +1716,7 @@ local function step(dt)
     else
         currentGoal = nil
     end
+    coordination.phase = currentGoal and currentGoal.kind or (followEnabled and "idle: no target" or "idle: follow off")
 
     -- keep the weapon touch watcher armed only while chasing a weapon
     if currentGoal and currentGoal.kind == "weapon" then
