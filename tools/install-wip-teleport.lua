@@ -97,6 +97,9 @@ local botEnabled = true     -- master toggle
 local followEnabled = true  -- follow human players when idle
 local aimClickEnabled = true -- toggle mouse-click-on-enemy
 local autoDungeonEnabled = false
+local autoUpdateEnabled = true
+local nextUpdateCheck = 0
+local updaterActive = true
 local settingsFile = "robloxlua-settings-" .. tostring(LocalPlayer.UserId) .. ".json"
 local settingsHttp = game:GetService("HttpService")
 if type(readfile) == "function" then
@@ -106,6 +109,7 @@ if type(readfile) == "function" then
         if type(saved.followEnabled) == "boolean" then followEnabled = saved.followEnabled end
         if type(saved.aimClickEnabled) == "boolean" then aimClickEnabled = saved.aimClickEnabled end
         if type(saved.autoDungeonEnabled) == "boolean" then autoDungeonEnabled = saved.autoDungeonEnabled end
+        if type(saved.autoUpdateEnabled) == "boolean" then autoUpdateEnabled = saved.autoUpdateEnabled end
     end
 end
 local function saveSettings()
@@ -114,6 +118,7 @@ local function saveSettings()
         writefile(settingsFile, settingsHttp:JSONEncode({
             botEnabled = botEnabled, followEnabled = followEnabled,
             aimClickEnabled = aimClickEnabled, autoDungeonEnabled = autoDungeonEnabled,
+            autoUpdateEnabled = autoUpdateEnabled,
         }))
     end)
     if not ok then warn("[WIP] Could not save settings: " .. tostring(err)) end
@@ -707,6 +712,7 @@ local function buildTeamUI()
                 .. (coordination.joinStatus and ("\n" .. coordination.joinStatus) or "")
                 .. (coordination.dungeonStatus and ("\n" .. coordination.dungeonStatus) or "")
                 .. (coordination.phase and ("\nGoal: " .. coordination.phase) or "")
+                .. (coordination.updaterStatus and ("\nUpdater: " .. coordination.updaterStatus) or "")
             wait(0.5)
             if os.clock() - lastRefresh >= 3 then
                 refresh()
@@ -1314,6 +1320,7 @@ local UserInputService = game:GetService("UserInputService")
 local statusLabel = nil
 local clickButton = nil
 local dungeonButton = nil
+local updateButton = nil
 local inputConnection = nil
 
 local function updateStatus()
@@ -1330,6 +1337,10 @@ local function updateStatus()
         dungeonButton.Text = "[I] Dungeon: " .. (autoDungeonEnabled and "ON" or "OFF")
         dungeonButton.BackgroundColor3 = autoDungeonEnabled and Color3.fromRGB(0, 120, 80) or Color3.fromRGB(75, 75, 75)
     end
+    if updateButton then
+        updateButton.Text = "[H] Auto update: " .. (autoUpdateEnabled and "ON" or "OFF")
+        updateButton.BackgroundColor3 = autoUpdateEnabled and Color3.fromRGB(0, 120, 80) or Color3.fromRGB(75, 75, 75)
+    end
 end
 
 local function initControls()
@@ -1343,7 +1354,7 @@ local function initControls()
     gui.Parent = CoreGui
 
     local panel = Instance.new("Frame")
-    panel.Size = UDim2.new(0, 480, 0, 52)
+    panel.Size = UDim2.new(0, 480, 0, 82)
     panel.Position = UDim2.new(0, 8, 0, 4)
     panel.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
     panel.BackgroundTransparency = 0.2
@@ -1393,12 +1404,30 @@ local function initControls()
         saveSettings()
         updateStatus()
     end)
+    updateButton = Instance.new("TextButton")
+    updateButton.Size = UDim2.new(0, 190, 0, 25)
+    updateButton.Position = UDim2.new(0, 4, 0, 53)
+    updateButton.TextColor3 = Color3.new(1, 1, 1)
+    updateButton.Parent = panel
+    updateButton.MouseButton1Click:Connect(function()
+        autoUpdateEnabled = not autoUpdateEnabled
+        nextUpdateCheck = 0
+        saveSettings()
+        updateStatus()
+    end)
     updateStatus()
 
     if inputConnection then inputConnection:Disconnect() end
     inputConnection = UserInputService.InputBegan:Connect(function(input)
         if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
         if UserInputService:GetFocusedTextBox() then return end
+        if input.KeyCode == Enum.KeyCode.H then
+            autoUpdateEnabled = not autoUpdateEnabled
+            nextUpdateCheck = 0
+            saveSettings()
+            updateStatus()
+            return
+        end
         if input.KeyCode == Enum.KeyCode.U then
             if stopWip then stopWip() end
             return
@@ -1904,6 +1933,7 @@ local function start()
 end
 
 stopWip = function()
+    updaterActive = false
     walkSpeedActive = false
     if walkSpeedConnection then walkSpeedConnection:Disconnect(); walkSpeedConnection = nil end
     teamEnv.WipCoordinationGeneration = coordinationGeneration + 1
@@ -1928,6 +1958,95 @@ stopWip = function()
     print("[WIP] Stopped current copy.")
 end
 lifecycleEnv.WipStop = stopWip
+
+-- ===== AUTO UPDATER =====
+-- Compare normalized source so Git's line endings do not cause reload loops.
+local function selectUpdate(source, installed)
+    if type(source) ~= "string" or not source:find("Toy Dinos helper", 1, true) then
+        return nil, "invalid WIP source"
+    end
+    if type(installed) ~= "string" or installed == "" then return nil, "installed copy unavailable" end
+    if source:gsub("\r\n", "\n") == installed:gsub("\r\n", "\n") then return nil, "unchanged" end
+    local ok, chunk, err = pcall(loadstring, source)
+    if not ok or type(chunk) ~= "function" then return nil, "compile failed: " .. tostring(err or chunk) end
+    return chunk
+end
+-- END AUTO UPDATE SELECTOR
+
+local function fetchUpdate(url)
+    local requestFn = request or http_request or (syn and syn.request)
+    if type(requestFn) == "function" then
+        local ok, response = pcall(requestFn, { Url = url, Method = "GET", Headers = { ["User-Agent"] = "RobloxLua-WIP", ["Cache-Control"] = "no-cache" } })
+        if not ok or type(response) ~= "table" then return nil, "HTTP request failed" end
+        local code = response.StatusCode or response.Status
+        if code ~= 200 then return nil, "HTTP " .. tostring(code) end
+        if type(response.Body) ~= "string" then return nil, "empty HTTP response" end
+        return response.Body
+    end
+    local ok, body = pcall(function() return game:HttpGet(url) end)
+    if not ok or type(body) ~= "string" then return nil, "HTTP unavailable" end
+    return body
+end
+
+local function startUpdater()
+    task.spawn(function()
+        nextUpdateCheck = os.clock() + 15
+        local lastCheckedRevision = nil
+        while updaterActive do
+            if autoUpdateEnabled and os.clock() >= nextUpdateCheck then
+                nextUpdateCheck = os.clock() + 600
+                local api, apiErr = fetchUpdate("https://api.github.com/repos/gaston1799/RobloxLua/commits/wip?check=" .. tostring(os.time()))
+                if not updaterActive then return end
+                local decoded, metadata = pcall(function() return settingsHttp:JSONDecode(api) end)
+                local sha = decoded and type(metadata) == "table" and metadata.sha or nil
+                if not api or type(sha) ~= "string" or #sha ~= 40 or not sha:match("^[0-9a-f]+$") then
+                    coordination.updaterStatus = "check failed: " .. tostring(apiErr or "invalid revision")
+                elseif sha == lastCheckedRevision or sha == lifecycleEnv.WipRejectedRevision then
+                    coordination.updaterStatus = sha == lifecycleEnv.WipRejectedRevision and "update failed; awaiting a new revision" or "up to date"
+                elseif type(readfile) ~= "function" or type(writefile) ~= "function" then
+                    coordination.updaterStatus = "readfile/writefile unavailable"
+                else
+                    local source, sourceErr = fetchUpdate("https://raw.githubusercontent.com/gaston1799/RobloxLua/" .. sha .. "/wip.lua")
+                    if not updaterActive then return end
+                    local readOk, previous = pcall(readfile, "robloxlua-wip-teleport.lua")
+                    local chunk, reason = selectUpdate(source, readOk and previous or nil)
+                    if not source then
+                        coordination.updaterStatus = "download failed: " .. tostring(sourceErr)
+                    elseif not chunk then
+                        coordination.updaterStatus = reason == "unchanged" and "up to date" or tostring(reason)
+                        if reason == "unchanged" then lastCheckedRevision = sha end
+                    elseif autoUpdateEnabled and lifecycleEnv.WipStop == stopWip then
+                        local oldOk, oldChunk = pcall(loadstring, previous)
+                        if not oldOk or type(oldChunk) ~= "function" then
+                            coordination.updaterStatus = "installed copy cannot be restored"
+                        else
+                            local saved, saveErr = pcall(writefile, "robloxlua-wip-teleport.lua", source)
+                            if not saved or not updaterActive or not autoUpdateEnabled then
+                                pcall(writefile, "robloxlua-wip-teleport.lua", previous)
+                                coordination.updaterStatus = saved and "update cancelled" or ("save failed: " .. tostring(saveErr))
+                            else
+                                print("[WIP updater] Applying update " .. sha:sub(1, 8))
+                                stopWip()
+                                local started, startErr = pcall(chunk)
+                                if not started then
+                                    warn("[WIP updater] Update failed; restoring previous copy: " .. tostring(startErr))
+                                    lifecycleEnv.WipRejectedRevision = sha
+                                    if type(lifecycleEnv.WipStop) == "function" then pcall(lifecycleEnv.WipStop) end
+                                    local restored, restoreErr = pcall(writefile, "robloxlua-wip-teleport.lua", previous)
+                                    if not restored then warn("[WIP updater] Could not restore saved file: " .. tostring(restoreErr)) end
+                                    local restarted, restartErr = pcall(oldChunk)
+                                    if not restarted then warn("[WIP updater] Could not restart previous copy: " .. tostring(restartErr)) end
+                                end
+                                return
+                            end
+                        end
+                    end
+                end
+            end
+            task.wait(2)
+        end
+    end)
+end
 
 -- Queue the locally installed copy for the next server in this experience.
 -- Run tools/install-wip-teleport.lua after changes to refresh that copy.
@@ -1983,6 +2102,7 @@ track(LocalPlayer.CharacterAdded:Connect(function()
     currentMapLabelChar = nil
     watchWalkSpeed(LocalPlayer.Character)
 end))
+startUpdater()
 ]====]
 if type(writefile) ~= "function" then
     warn("[WIP installer] Executor does not support writefile; no teleport copy installed.")
