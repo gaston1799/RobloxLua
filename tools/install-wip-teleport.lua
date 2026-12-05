@@ -362,6 +362,8 @@ local function startCoordination()
             if coordination.url ~= "" and coordination.token ~= "" then
                 local state, err = teamRequest("GET", "/state")
                 if state and state.roster and type(state.roster.members) == "table" then
+                    coordination.presence = state.presence
+                    coordination.presenceReceivedAt = os.clock()
                     local received = {}
                     for id, index in pairs(state.roster.members) do received[tonumber(id)] = index end
                     if not coordination.editing then
@@ -374,9 +376,21 @@ local function startCoordination()
                         local char = LocalPlayer.Character
                         local hum = char and char:FindFirstChildOfClass("Humanoid")
                         local loaded = char and char:FindFirstChild("HumanoidRootPart") ~= nil and hum ~= nil and hum.Health > 0
+                        local observations = {}
+                        for id in pairs(received) do
+                            if id ~= LocalPlayer.UserId then
+                                local member = Players:GetPlayerByUserId(id)
+                                local memberRoot = member and member.Character and member.Character:FindFirstChild("HumanoidRootPart")
+                                if memberRoot then
+                                    local p = memberRoot.Position
+                                    observations[tostring(id)] = { p.X, p.Y, p.Z }
+                                end
+                            end
+                        end
                         local heartbeat, hbErr = teamRequest("POST", "/heartbeat", {
                             user_id = tostring(LocalPlayer.UserId), place = game.PlaceId, job = game.JobId, ready = not not loaded,
                             debug = { bot = botEnabled, follow = followEnabled, phase = coordination.phase or "starting" },
+                            observations = next(observations) and observations or nil,
                         })
                         local present = true
                         for id in pairs(received) do
@@ -420,6 +434,8 @@ local function startCoordination()
                     end
                 else
                     coordination.ready = false
+                    coordination.presence = nil
+                    coordination.presenceReceivedAt = nil
                     coordination.status = err or "Waiting for roster"
                 end
             end
@@ -1602,16 +1618,45 @@ local function isOutsideDungeon(root, pad)
 end
 
 local lastDungeonJump = 0
+local stillPosition = nil
+local stillSince = nil
 local function jumpWhileWaitingAtPad(root, humanoid, pad)
-    if not autoDungeonEnabled or not root or not humanoid or humanoid.Health <= 0 or not pad then return end
+    if not autoDungeonEnabled or not root or not humanoid or humanoid.Health <= 0 or not pad then
+        stillPosition, stillSince = nil, nil
+        return
+    end
     local offset = root.Position - pad.Position
     local horizontalDistance = Vector3.new(offset.X, 0, offset.Z).Magnitude
     local nearby = math.max(pad.Size.X, pad.Size.Z) / 2 + 8
-    if horizontalDistance > nearby or math.abs(offset.Y) > 15 then return end
+    if horizontalDistance > nearby or math.abs(offset.Y) > 15 then
+        stillPosition, stillSince = nil, nil
+        return
+    end
     local now = os.clock()
-    if now - lastDungeonJump >= 3 then
-        lastDungeonJump = now
-        humanoid.Jump = true
+    if not stillPosition or (root.Position - stillPosition).Magnitude > 1 then
+        stillPosition, stillSince = root.Position, now
+        return
+    end
+    if now - stillSince < 6 or now - lastDungeonJump < 10 then return end
+    if type(coordination.presence) ~= "table" or not coordination.presenceReceivedAt
+        or now - coordination.presenceReceivedAt > 5 then return end
+    local myId = tostring(LocalPlayer.UserId)
+    for id, peer in pairs(coordination.presence) do
+        if id ~= myId and team[tonumber(id)] ~= nil and peer.ready and peer.place == game.PlaceId
+            and peer.job == game.JobId and type(peer.age) == "number" and peer.age <= 7
+            and type(peer.observations) == "table" then
+            local seen = peer.observations[myId]
+            if type(seen) == "table" and type(seen[1]) == "number" and type(seen[2]) == "number" and type(seen[3]) == "number" then
+                local observed = Vector3.new(seen[1], seen[2], seen[3])
+                if (root.Position - observed).Magnitude > 5 then
+                    lastDungeonJump = now
+                    stillPosition, stillSince = nil, nil
+                    humanoid.Jump = true
+                    print("[WIP] Jumping to resync dungeon pad position.")
+                    return
+                end
+            end
+        end
     end
 end
 

@@ -2,6 +2,7 @@
 import argparse
 import hmac
 import json
+import math
 import os
 import threading
 import time
@@ -65,7 +66,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(404, {"error": "not found"})
         with LOCK:
             now = time.monotonic()
-            live = {uid: p for uid, p in presence.items() if now - p["at"] < 20}
+            live = {uid: {**p, "age": now - p["at"]} for uid, p in presence.items() if now - p["at"] < 20}
             leader = live.get(roster["leader"])
             ready = bool(leader and leader["ready"] and roster["members"] and all(
                 uid in live and live[uid]["ready"] and live[uid]["place"] == leader["place"]
@@ -98,7 +99,14 @@ class Handler(BaseHTTPRequestHandler):
                     if debug is not None:
                         if not isinstance(debug, dict) or type(debug.get("bot")) is not bool or type(debug.get("follow")) is not bool or not isinstance(debug.get("phase"), str) or len(debug["phase"]) > 100:
                             raise ValueError("invalid debug status")
-                    presence[uid] = {"place": place, "job": job, "ready": ready, "at": time.monotonic(), "debug": debug}
+                    observations = data.get("observations")
+                    if observations is not None:
+                        if not isinstance(observations, dict) or len(observations) > len(roster["members"]):
+                            raise ValueError("invalid observations")
+                        for target, position in observations.items():
+                            if target not in roster["members"] or not isinstance(position, list) or len(position) != 3 or any(type(x) not in (int, float) or not math.isfinite(x) or abs(x) > 1e7 for x in position):
+                                raise ValueError("invalid observed position")
+                    presence[uid] = {"place": place, "job": job, "ready": ready, "at": time.monotonic(), "debug": debug, "observations": observations}
                 else:
                     return self.reply(404, {"error": "not found"})
             self.reply(200, {"ok": True})
