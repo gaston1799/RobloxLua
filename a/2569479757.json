@@ -1,12 +1,12 @@
 {
   "userId": 2569479757,
   "displayName": "LC_betrayed",
-  "status": "offline",
-  "placeId": null,
-  "jobId": null,
-  "join": null,
+  "status": "in-game",
+  "placeId": 5712833750,
+  "jobId": "5d807fe3-3639-45a7-9af9-ae5a582d3abe",
+  "join": "roblox://placeId=5712833750&gameInstanceId=5d807fe3-3639-45a7-9af9-ae5a582d3abe",
   "follow": "roblox://followUserId=2569479757",
-  "web": null,
-  "location": "Website",
-  "updatedAt": 1796504262232
+  "web": "https://www.roblox.com/games/start?placeId=5712833750&gameInstanceId=5d807fe3-3639-45a7-9af9-ae5a582d3abe",
+  "location": "Animal Simulator [🦖 DUNGEONS & DINOS]",
+  "updatedAt": 1796504353462
 }
