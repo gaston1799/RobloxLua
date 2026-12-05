@@ -95,6 +95,28 @@ local stopWip
 local botEnabled = true     -- master toggle
 local followEnabled = true  -- follow human players when idle
 local aimClickEnabled = true -- toggle mouse-click-on-enemy
+local autoDungeonEnabled = false
+local settingsFile = "robloxlua-settings-" .. tostring(LocalPlayer.UserId) .. ".json"
+local settingsHttp = game:GetService("HttpService")
+if type(readfile) == "function" then
+    local ok, saved = pcall(function() return settingsHttp:JSONDecode(readfile(settingsFile)) end)
+    if ok and type(saved) == "table" then
+        if type(saved.botEnabled) == "boolean" then botEnabled = saved.botEnabled end
+        if type(saved.followEnabled) == "boolean" then followEnabled = saved.followEnabled end
+        if type(saved.aimClickEnabled) == "boolean" then aimClickEnabled = saved.aimClickEnabled end
+        if type(saved.autoDungeonEnabled) == "boolean" then autoDungeonEnabled = saved.autoDungeonEnabled end
+    end
+end
+local function saveSettings()
+    if type(writefile) ~= "function" then warn("[WIP] Settings cannot persist: writefile unavailable."); return end
+    local ok, err = pcall(function()
+        writefile(settingsFile, settingsHttp:JSONEncode({
+            botEnabled = botEnabled, followEnabled = followEnabled,
+            aimClickEnabled = aimClickEnabled, autoDungeonEnabled = autoDungeonEnabled,
+        }))
+    end)
+    if not ok then warn("[WIP] Could not save settings: " .. tostring(err)) end
+end
 
 -- ===== HELPERS =====
 
@@ -664,6 +686,7 @@ local function buildTeamUI()
             info.Text = "Team: " .. coordination.status .. (coordination.editing and " (unsaved roster)" or "")
                 .. (coordination.publishStatus and ("\n" .. coordination.publishStatus) or "")
                 .. (coordination.joinStatus and ("\n" .. coordination.joinStatus) or "")
+                .. (coordination.dungeonStatus and ("\n" .. coordination.dungeonStatus) or "")
             wait(0.5)
             if os.clock() - lastRefresh >= 3 then
                 refresh()
@@ -1248,6 +1271,7 @@ end
 local UserInputService = game:GetService("UserInputService")
 local statusLabel = nil
 local clickButton = nil
+local dungeonButton = nil
 local inputConnection = nil
 
 local function updateStatus()
@@ -1259,6 +1283,10 @@ local function updateStatus()
     if clickButton then
         clickButton.Text = "[" .. CFG.keyToggleAim.Name .. "] Item click: " .. (aimClickEnabled and "ON" or "OFF")
         clickButton.BackgroundColor3 = aimClickEnabled and Color3.fromRGB(0, 120, 80) or Color3.fromRGB(75, 75, 75)
+    end
+    if dungeonButton then
+        dungeonButton.Text = "[I] Dungeon: " .. (autoDungeonEnabled and "ON" or "OFF")
+        dungeonButton.BackgroundColor3 = autoDungeonEnabled and Color3.fromRGB(0, 120, 80) or Color3.fromRGB(75, 75, 75)
     end
 end
 
@@ -1302,6 +1330,7 @@ local function initControls()
     clickButton = button
     button.MouseButton1Click:Connect(function()
         aimClickEnabled = not aimClickEnabled
+        saveSettings()
         updateStatus()
     end)
     local stopButton = Instance.new("TextButton")
@@ -1312,6 +1341,16 @@ local function initControls()
     stopButton.BackgroundColor3 = Color3.fromRGB(140, 45, 45)
     stopButton.Parent = panel
     stopButton.MouseButton1Click:Connect(function() if stopWip then stopWip() end end)
+    dungeonButton = Instance.new("TextButton")
+    dungeonButton.Size = UDim2.new(0, 150, 0, 25)
+    dungeonButton.Position = UDim2.new(0, 324, 0, 24)
+    dungeonButton.TextColor3 = Color3.new(1, 1, 1)
+    dungeonButton.Parent = panel
+    dungeonButton.MouseButton1Click:Connect(function()
+        autoDungeonEnabled = not autoDungeonEnabled
+        saveSettings()
+        updateStatus()
+    end)
     updateStatus()
 
     if inputConnection then inputConnection:Disconnect() end
@@ -1326,14 +1365,23 @@ local function initControls()
             requestRosterPublish()
             return
         end
+        if input.KeyCode == Enum.KeyCode.I then
+            autoDungeonEnabled = not autoDungeonEnabled
+            saveSettings()
+            updateStatus()
+            return
+        end
         if input.KeyCode == CFG.keyToggleMaster then
             botEnabled = not botEnabled
+            saveSettings()
             updateStatus()
         elseif input.KeyCode == CFG.keyToggleFollow then
             followEnabled = not followEnabled
+            saveSettings()
             updateStatus()
         elseif input.KeyCode == CFG.keyToggleAim then
             aimClickEnabled = not aimClickEnabled
+            saveSettings()
             updateStatus()
         end
     end)
@@ -1530,6 +1578,80 @@ local function cleanupWipInstances()
     end
 end
 
+local function dungeonEntrancePart()
+    local entrance = Workspace:FindFirstChild("DungeonEntrance")
+    if not entrance then return nil end
+    local trigger = entrance:FindFirstChild("PadTrigger")
+    if trigger and trigger:IsA("BasePart") then return trigger end
+    return nil
+end
+
+local function isOutsideDungeon(root, pad)
+    local map = getCurrentMap()
+    if not map then return true end
+    if not root or not pad or not mapCenters then return false end
+    local nearestMap = math.huge
+    for _, center in pairs(mapCenters) do
+        nearestMap = math.min(nearestMap, (root.Position - center).Magnitude)
+    end
+    return (root.Position - pad.Position).Magnitude < nearestMap
+end
+
+local function moveToDungeonPad(root, humanoid, pad, dt)
+    hideArrow()
+    currentGoal = nil
+    disarmWeaponTouch()
+    releaseCamera()
+    if not autoDungeonEnabled then
+        coordination.dungeonStatus = "Auto Dungeon off"
+        pauseMovement(humanoid, root)
+        return
+    end
+    if not pad then
+        coordination.dungeonStatus = "Waiting for DungeonEntrance.PadTrigger"
+        pauseMovement(humanoid, root)
+        return
+    end
+    if not coordination.ready or not teamLeader or team[LocalPlayer.UserId] == nil then
+        coordination.dungeonStatus = "Waiting for all selected accounts"
+        pauseMovement(humanoid, root)
+        return
+    end
+
+    local center = pad.Position
+    local radius = math.max(pad.Size.X, pad.Size.Z) / 2
+    local stagingRadius = radius + 8
+    local allNearby = true
+    for id in pairs(team) do
+        local member = Players:GetPlayerByUserId(id)
+        local memberRoot = member and member.Character and member.Character:FindFirstChild("HumanoidRootPart")
+        if not memberRoot then allNearby = false; break end
+        local offset = memberRoot.Position - center
+        if Vector3.new(offset.X, 0, offset.Z).Magnitude > stagingRadius then allNearby = false; break end
+    end
+
+    local delta = root.Position - center
+    local horizontal = Vector3.new(delta.X, 0, delta.Z)
+    local target = center
+    if not allNearby then
+        coordination.dungeonStatus = "Gathering team at dungeon pad"
+        if horizontal.Magnitude <= stagingRadius then
+            pauseMovement(humanoid, root)
+            return
+        end
+        local outward = horizontal.Magnitude > 0.01 and horizontal.Unit or Vector3.new(1, 0, 0)
+        target = center + outward * (radius + 4)
+    else
+        coordination.dungeonStatus = "Team ready: standing on dungeon pad"
+    end
+    movementPaused = false
+    controlAccum = controlAccum + dt
+    if controlAccum >= CFG.controlInterval then
+        controlAccum = 0
+        humanoid:MoveTo(Vector3.new(target.X, root.Position.Y, target.Z))
+    end
+end
+
 local function step(dt)
     local char = LocalPlayer.Character
     local root = char and char:FindFirstChild("HumanoidRootPart") or nil
@@ -1551,14 +1673,9 @@ local function step(dt)
         origin = (torso and torso:IsA("BasePart")) and torso.Position or root.Position
     end
 
-    -- An unknown map is treated as outside the dungeon. The entrance position
-    -- is not configured yet, so wait instead of walking toward dungeon targets.
-    if origin and not getCurrentMap() then
-        hideArrow()
-        currentGoal = nil
-        disarmWeaponTouch()
-        releaseCamera()
-        pauseMovement(humanoid, root)
+    local pad = dungeonEntrancePart()
+    if origin and humanoid and isOutsideDungeon(root, pad) then
+        moveToDungeonPad(root, humanoid, pad, dt)
         espAccum = espAccum + dt
         if espAccum >= CFG.espInterval then
             espAccum = 0
@@ -1566,6 +1683,7 @@ local function step(dt)
         end
         return
     end
+    coordination.dungeonStatus = nil
     movementPaused = false
 
     -- decide goal
