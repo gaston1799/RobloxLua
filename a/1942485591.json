@@ -1,12 +1,12 @@
 {
   "userId": 1942485591,
   "displayName": "Levi",
-  "status": "in-game",
-  "placeId": 129949708602192,
-  "jobId": "4e4b984b-bb24-4b3b-b6d9-5dee64421784",
-  "join": "roblox://placeId=129949708602192&gameInstanceId=4e4b984b-bb24-4b3b-b6d9-5dee64421784",
+  "status": "offline",
+  "placeId": null,
+  "jobId": null,
+  "join": null,
   "follow": "roblox://followUserId=1942485591",
-  "web": "https://www.roblox.com/games/start?placeId=129949708602192&gameInstanceId=4e4b984b-bb24-4b3b-b6d9-5dee64421784",
-  "location": "[UPD 12][VIRE] Skiing",
-  "updatedAt": 1796443966859
+  "web": null,
+  "location": "Website",
+  "updatedAt": 1796444686923
 }
