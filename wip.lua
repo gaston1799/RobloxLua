@@ -1004,10 +1004,6 @@ end
 local function decideGoal(pos, humanoid)
     local hpPct = humanoid.Health / humanoid.MaxHealth
 
-    -- 0) dodge attack circles (highest priority)
-    local dodge = getDodgeGoal(pos)
-    if dodge then return dodge end
-
     -- 1) heal when low
     if hpPct < CFG.potionHpPct then
         local potion = myPickup("pickup_potion")
@@ -1770,8 +1766,12 @@ local function step(dt)
     local char = LocalPlayer.Character
     local root = char and char:FindFirstChild("HumanoidRootPart") or nil
     local humanoid = char and char:FindFirstChildOfClass("Humanoid") or nil
+    -- Use the same root position as the path blocker, and escape even when a
+    -- team or dungeon wait would otherwise hold the character in place.
+    local emergencyDodge = botEnabled and root and humanoid and humanoid.Health > 0
+        and getDodgeGoal(root.Position) or nil
 
-    if not botEnabled or (coordination.waitForTeam and coordination.url ~= "" and coordination.token ~= "") then
+    if not botEnabled or (not emergencyDodge and coordination.waitForTeam and coordination.url ~= "" and coordination.token ~= "") then
         coordination.phase = not botEnabled and "bot paused" or "waiting for team after teleport"
         hideArrow()
         currentGoal = nil
@@ -1793,7 +1793,7 @@ local function step(dt)
     end
 
     local pad = dungeonEntrancePart()
-    if origin and humanoid and isOutsideDungeon(root, pad) then
+    if origin and humanoid and not emergencyDodge and isOutsideDungeon(root, pad) then
         coordination.phase = autoDungeonEnabled and "dungeon entrance" or "unknown map; dungeon off"
         moveToDungeonPad(root, humanoid, pad, dt)
         espAccum = espAccum + dt
@@ -1808,7 +1808,7 @@ local function step(dt)
 
     -- decide goal
     if origin and humanoid and humanoid.Health > 0 then
-        currentGoal = decideGoal(origin, humanoid)
+        currentGoal = emergencyDodge or decideGoal(origin, humanoid)
     else
         currentGoal = nil
     end
