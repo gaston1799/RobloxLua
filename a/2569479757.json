@@ -1,12 +1,12 @@
 {
   "userId": 2569479757,
   "displayName": "LC_betrayed",
-  "status": "in-game",
-  "placeId": 107778070777162,
-  "jobId": "c8f9ac64-ea7c-42f0-bc86-ba253cb21b71",
-  "join": "roblox://placeId=107778070777162&gameInstanceId=c8f9ac64-ea7c-42f0-bc86-ba253cb21b71",
+  "status": "offline",
+  "placeId": null,
+  "jobId": null,
+  "join": null,
   "follow": "roblox://followUserId=2569479757",
-  "web": "https://www.roblox.com/games/start?placeId=107778070777162&gameInstanceId=c8f9ac64-ea7c-42f0-bc86-ba253cb21b71",
-  "location": "Steal An Egg",
-  "updatedAt": 1796485235087
+  "web": null,
+  "location": "Website",
+  "updatedAt": 1796485265381
 }
