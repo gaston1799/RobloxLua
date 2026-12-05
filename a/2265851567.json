@@ -1,12 +1,12 @@
 {
   "userId": 2265851567,
   "displayName": "Spade",
-  "status": "online",
-  "placeId": null,
-  "jobId": null,
-  "join": null,
+  "status": "in-game",
+  "placeId": 5712833750,
+  "jobId": "1974fcd1-714a-473e-81af-c28f1e35f94e",
+  "join": "roblox://placeId=5712833750&gameInstanceId=1974fcd1-714a-473e-81af-c28f1e35f94e",
   "follow": "roblox://followUserId=2265851567",
-  "web": null,
-  "location": "Website",
-  "updatedAt": 1796456090280
+  "web": "https://www.roblox.com/games/start?placeId=5712833750&gameInstanceId=1974fcd1-714a-473e-81af-c28f1e35f94e",
+  "location": "Animal Simulator [🦖 DUNGEONS & DINOS]",
+  "updatedAt": 1796456570404
 }
