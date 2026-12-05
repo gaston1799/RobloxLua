@@ -1,12 +1,12 @@
 {
   "userId": 1942485591,
   "displayName": "Levi",
-  "status": "online",
-  "placeId": null,
-  "jobId": null,
-  "join": null,
+  "status": "in-game",
+  "placeId": 124780003623150,
+  "jobId": "e06267fc-0ff1-44e2-9815-21f38ea46abf",
+  "join": "roblox://placeId=124780003623150&gameInstanceId=e06267fc-0ff1-44e2-9815-21f38ea46abf",
   "follow": "roblox://followUserId=1942485591",
-  "web": null,
-  "location": "Website",
-  "updatedAt": 1796445827563
+  "web": "https://www.roblox.com/games/start?placeId=124780003623150&gameInstanceId=e06267fc-0ff1-44e2-9815-21f38ea46abf",
+  "location": "Realistic Ragdoll MMA 🥊",
+  "updatedAt": 1796446007604
 }
