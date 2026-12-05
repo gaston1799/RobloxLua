@@ -320,7 +320,7 @@ end
 local function startCoordination()
     TeleportService.TeleportInitFailed:Connect(function(player, result, message)
         if teamEnv.WipCoordinationGeneration == coordinationGeneration and player == LocalPlayer then
-            coordination.status = "Join failed: " .. tostring(message)
+            coordination.joinStatus = "Join failed: " .. tostring(result) .. " " .. tostring(message)
             warn("[WIP team] Join failed: " .. tostring(result) .. " " .. tostring(message))
         end
     end)
@@ -361,14 +361,25 @@ local function startCoordination()
                         local leader = state.leader_location
                         local oldJob = teamEnv.WipPreviousJob
                         if heartbeat and loaded and LocalPlayer.UserId ~= remoteLeader and leader and leader.ready
-                            and leader.job ~= game.JobId and leader.job ~= oldJob
-                            and os.clock() - startupAt >= 30 and os.clock() - lastJoinAttempt >= 30 then
-                            lastJoinAttempt = os.clock()
-                            coordination.status = "Joining leader..."
-                            local ok, joinErr = pcall(function()
-                                TeleportService:TeleportToPlaceInstance(leader.place, leader.job, LocalPlayer)
-                            end)
-                            if not ok then coordination.status = "Join failed: " .. tostring(joinErr) end
+                            and leader.job ~= game.JobId then
+                            local delay = leader.job == oldJob and 60 or 30
+                            local remaining = math.max(0, delay - (os.clock() - startupAt), 30 - (os.clock() - lastJoinAttempt))
+                            if remaining <= 0 then
+                                lastJoinAttempt = os.clock()
+                                coordination.joinStatus = "Attempting to join leader"
+                                print("[WIP team] Attempting to join the leader's server")
+                                local ok, joinErr = pcall(function()
+                                    TeleportService:TeleportToPlaceInstance(leader.place, leader.job, LocalPlayer)
+                                end)
+                                if not ok then
+                                    coordination.joinStatus = "Join failed: " .. tostring(joinErr)
+                                    warn("[WIP team] " .. coordination.joinStatus)
+                                end
+                            elseif not coordination.joinStatus then
+                                coordination.joinStatus = "Waiting before joining leader"
+                            end
+                        elseif leader and leader.job == game.JobId then
+                            coordination.joinStatus = nil
                         end
                     else
                         coordination.ready = false
@@ -643,6 +654,7 @@ local function buildTeamUI()
         while gui.Parent do
             info.Text = "Team: " .. coordination.status .. (coordination.editing and " (unsaved roster)" or "")
                 .. (coordination.publishStatus and ("\n" .. coordination.publishStatus) or "")
+                .. (coordination.joinStatus and ("\n" .. coordination.joinStatus) or "")
             wait(0.5)
             if os.clock() - lastRefresh >= 3 then
                 refresh()

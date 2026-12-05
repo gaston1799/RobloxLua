@@ -55,8 +55,10 @@ class TeamTest(unittest.TestCase):
         self.assertFalse(self.request('/state')[1]['all_ready'])
         self.assertEqual(beat('2', 'a'), 200)
         self.assertTrue(self.request('/state')[1]['all_ready'])
+        self.assertEqual(set(self.request('/state')[1]['presence']), {'1', '2'})
         coordinator.presence['1']['at'] -= 21
         self.assertFalse(self.request('/state')[1]['all_ready'])
+        self.assertNotIn('1', self.request('/state')[1]['presence'])
 
 
 if __name__ == '__main__':

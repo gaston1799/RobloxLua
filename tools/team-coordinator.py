@@ -70,7 +70,7 @@ class Handler(BaseHTTPRequestHandler):
             ready = bool(leader and leader["ready"] and roster["members"] and all(
                 uid in live and live[uid]["ready"] and live[uid]["place"] == leader["place"]
                 and live[uid]["job"] == leader["job"] for uid in roster["members"]))
-            self.reply(200, {"roster": roster, "leader_location": leader, "all_ready": ready})
+            self.reply(200, {"roster": roster, "leader_location": leader, "presence": live, "all_ready": ready})
 
     def do_POST(self):
         global roster
