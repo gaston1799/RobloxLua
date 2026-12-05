@@ -1,0 +1,1642 @@
+--[[
+    wip.lua — Toy Dinos helper (WORK IN PROGRESS)
+
+    Visual-first: draws in-world indicators instead of console logs.
+    Autonomous: walks the humanoid toward the current goal (pickup/heal/chase).
+
+    FEATURE LOG:
+      [x] Enemy ESP          — green highlight + HP label above alive dinos
+      [x] Pickup labels      — name labels above workspace.DungeonPickups children
+      [x] Attack-zone danger — arrow turns red when inside a BossFX zone
+      [x] Escape arrow       — 3D arrow at torso height pointing at the goal
+      [x] Autowalk           — Humanoid:MoveTo the goal
+        - pickup_weapon              — always seek (touch = auto powerup)
+        - pickup_potion               — seek only when HP < potionHpPct
+        - enemy                       — walk in arrow dir (toward + dodge)
+      [x] Map detection      — current map via DungeonCentre vs map centers
+      [x] Proximity activate — walk to + activate ProximityPrompt objectives
+      [x] Team sharding      — split targets between teammates (2+ bots)
+      [x] Team config UI     — click players to assign bot indices
+      [x] Weapon buff skip   — don't re-grab weapons during the 22s buff
+      [x] Master toggle      — [K] pause/resume the whole bot
+      [x] Follow idle        — [L] follow nearest human when nothing to do
+      [x] Anti-stuck         — jump + sidestep/backstep when stuck
+      [x] Auto-attack        — spam Q when my enemy is in melee range
+      [x] Aim camera         — smooth-face prox prompts / enemies
+      [x] Mouse click        — [J] click enemies in range (toggle)
+      [x] Prox prerequisite  — skip a prompt that won't clear, try another
+      [ ] Auto dungeon       — TODO: auto start/enter dungeons
+      [ ] Pickup labeling    — map pickup names -> meaning (you label them)
+]]
+
+-- ===== CONFIG =====
+local CFG = {
+    npcFolder        = "NPC",
+    pickupFolder     = "DungeonPickups",
+    bossFxFolder     = "BossFXLocal",
+
+    aliveColor       = Color3.fromRGB(0, 255, 64),     -- green (enemy ESP)
+    pickupColor      = Color3.fromRGB(255, 220, 0),    -- yellow (pickup labels)
+    proximityColor   = Color3.fromRGB(200, 80, 255),   -- magenta (proximity prompts)
+
+    arrowSafeColor   = Color3.fromRGB(0, 255, 255),    -- cyan   (chasing, safe)
+    arrowDangerColor = Color3.fromRGB(255, 45, 45),    -- red    (chasing, in danger)
+    arrowWeaponColor = Color3.fromRGB(255, 190, 0),    -- orange (heading to weapon)
+    arrowPotionColor = Color3.fromRGB(120, 255, 120),  -- green  (heading to potion)
+
+    potionHpPct      = 0.6,   -- seek Pick_Potion below this HP fraction
+    arrowLength      = 6,
+    walkStep         = 15,    -- studs ahead the arrow points while chasing
+    towardWeight     = 1.0,
+    avoidWeight      = 2.0,
+    dangerMargin     = 3,     -- studs beyond a zone's radius counted as danger
+    controlInterval  = 0.2,   -- seconds between MoveTo updates
+    espInterval      = 0.25,  -- seconds between enemy/pickup rescans
+    proximityActivateCooldown = 1.0,  -- seconds between proximity activations
+    weaponBuffDuration = 22,          -- seconds a weapon pickup buff lasts
+    keyToggleMaster = Enum.KeyCode.K, -- toggle the whole bot on/off
+    keyToggleFollow = Enum.KeyCode.L, -- toggle follow-human idle behavior
+    stuckCheckInterval = 0.5,  -- seconds between anti-stuck position checks
+    stuckMoveThreshold = 2,    -- studs moved per check to count as progress
+    stuckTimeThreshold = 2.5,  -- seconds stuck before recovery kicks in
+    stuckSideStep = 12,        -- studs to sidestep/backstep during recovery
+    stuckRecoverTime = 0.6,    -- seconds to hold the recovery move
+    meleeRange = 5,           -- studs; attack when the enemy is this close
+    attackInterval = 0.03,    -- minimum pause between Q presses
+    attackHold = 0.05,        -- timing verified with the Q test
+    attackKey = 0x51, -- Windows virtual-key code for Q
+    proximityFailTimeout = 2.5, -- seconds after activating a prompt to call it "blocked"
+    keyToggleAim = Enum.KeyCode.J, -- toggle mouse-click-on-enemy
+    cameraSmooth = 0.15,      -- camera turn speed (lerp alpha per frame)
+    clickRange = 5,           -- studs; click enemies within this range
+    clickInterval = 0.15,     -- seconds between clicks
+    dodgeMargin = 3,          -- extra studs beyond the circle radius to keep
+    dodgeGhostSeconds = 3,    -- keep avoiding a circle this long after it disappears
+}
+
+-- ===== SERVICES =====
+local Players    = game:GetService("Players")
+local Workspace  = game:GetService("Workspace")
+local RunService = game:GetService("RunService")
+
+local LocalPlayer = Players.LocalPlayer
+
+-- ===== STATE =====
+local botEnabled = true     -- master toggle
+local followEnabled = true  -- follow human players when idle
+local aimClickEnabled = true -- toggle mouse-click-on-enemy
+
+-- ===== HELPERS =====
+
+local function getPos(inst)
+    if inst:IsA("BasePart") then return inst.Position end
+    local ok, pv = pcall(function() return inst:GetPivot() end)
+    if ok and pv then return pv.Position end
+    return nil
+end
+
+local function makeBillboard(text, parent, color, offsetY)
+    local bg = Instance.new("BillboardGui")
+    bg.Size = UDim2.new(0, 200, 0, 40)
+    bg.AlwaysOnTop = true
+    bg.MaxDistance = 400
+    bg.StudsOffsetWorldSpace = Vector3.new(0, offsetY or 3, 0)
+    bg.Parent = parent
+
+    local label = Instance.new("TextLabel")
+    label.Size = UDim2.new(1, 0, 1, 0)
+    label.BackgroundTransparency = 1
+    label.Text = text
+    label.TextColor3 = color or Color3.fromRGB(255, 255, 255)
+    label.TextStrokeTransparency = 0.1
+    label.TextScaled = true
+    label.Font = Enum.Font.SourceSansBold
+    label.Parent = bg
+
+    return bg
+end
+
+local function highlightModel(model, color)
+    local hs = {}
+    for _, desc in ipairs(model:GetDescendants()) do
+        if desc:IsA("BasePart") then
+            local h = Instance.new("Highlight")
+            h.FillColor = color
+            h.FillTransparency = 0.5
+            h.OutlineColor = color
+            h.OutlineTransparency = 0
+            h.Parent = desc
+            hs[#hs + 1] = h
+        end
+    end
+    return hs
+end
+
+local function clearHighlight(hs)
+    for _, h in ipairs(hs) do
+        h:Destroy()
+    end
+end
+
+local function highlightHost(inst, color)
+    if inst:IsA("BasePart") then
+        local h = Instance.new("Highlight")
+        h.FillColor = color
+        h.FillTransparency = 0.5
+        h.OutlineColor = color
+        h.OutlineTransparency = 0
+        h.Parent = inst
+        return { h }
+    end
+    return highlightModel(inst, color)
+end
+
+-- ===== DETECTION =====
+
+local function getHumanoid(enemy)
+    return enemy:FindFirstChildOfClass("Humanoid")
+        or enemy:FindFirstChildWhichIsA("Humanoid", true)
+end
+
+local function scanEnemies()
+    local folder = Workspace:FindFirstChild(CFG.npcFolder)
+    if not folder then return {} end
+
+    local list = {}
+    for _, child in ipairs(folder:GetChildren()) do
+        local hum = getHumanoid(child)
+        if hum then
+            list[#list + 1] = { model = child, humanoid = hum }
+        end
+    end
+    return list
+end
+
+local function isAlive(e)
+    return e.humanoid and e.humanoid.Health > 0
+end
+
+local function getEnemyPos(e)
+    local rp = e.humanoid and e.humanoid.RootPart
+    if rp then return rp.Position end
+    return getPos(e.model)
+end
+
+local function scanPickups()
+    local folder = Workspace:FindFirstChild(CFG.pickupFolder)
+    if not folder then return nil end
+
+    local list = {}
+    for _, child in ipairs(folder:GetChildren()) do
+        list[#list + 1] = child
+    end
+    return list
+end
+
+-- Enabled ProximityPrompt objects in workspace (wave objectives to activate).
+local function scanProximities()
+    local list = {}
+    for _, d in ipairs(Workspace:GetDescendants()) do
+        if d:IsA("ProximityPrompt") and d.Enabled then
+            list[#list + 1] = d
+        end
+    end
+    return list
+end
+
+local function nearestProximity(pos)
+    local best, bestDist = nil, math.huge
+    for _, p in ipairs(scanProximities()) do
+        local pp = getPos(p.Parent)
+        if pp then
+            local d = (pp - pos).Magnitude
+            if d < bestDist then
+                bestDist = d
+                best = p
+            end
+        end
+    end
+    return best
+end
+
+local function activateProximityAsync(prompt)
+    if not prompt or not prompt.Enabled then return end
+    spawn(function()
+        pcall(function() prompt:InputHoldBegin() end)
+        if prompt.HoldDuration and prompt.HoldDuration > 0 then
+            wait(prompt.HoldDuration)
+        end
+        pcall(function() prompt:InputHoldEnd() end)
+    end)
+end
+
+local function findPickup(needleLower, pos)
+    local pickups = scanPickups()
+    if not pickups then return nil end
+
+    local best, bestDist = nil, math.huge
+    for _, p in ipairs(pickups) do
+        if p.Name:lower():find(needleLower, 1, true) then
+            local pp = getPos(p)
+            if pp then
+                local d = (pp - pos).Magnitude
+                if d < bestDist then
+                    bestDist = d
+                    best = p
+                end
+            end
+        end
+    end
+    return best
+end
+
+-- ===== TEAM SHARDING =====
+-- Splits targets among teammates (all players sorted by UserId) so two bots
+-- don't both chase the same enemy / proximity / pickup. If there's only one
+-- candidate, every bot targets it.
+
+local team = {}  -- userId -> index (only bots get an index; others ignored)
+local HttpService = game:GetService("HttpService")
+local TeleportService = game:GetService("TeleportService")
+local teamLeader = nil
+local coordination = { url = "", token = "", status = "Not connected", ready = false }
+local coordinationFile = "robloxlua-team-config.json"
+local teamEnv = type(getgenv) == "function" and getgenv() or _G
+coordination.waitForTeam = teamEnv.WipPreviousJob ~= nil
+local lastJoinAttempt = 0
+local coordinationGeneration = (teamEnv.WipCoordinationGeneration or 0) + 1
+teamEnv.WipCoordinationGeneration = coordinationGeneration
+
+if type(readfile) == "function" then
+    local ok, saved = pcall(function() return HttpService:JSONDecode(readfile(coordinationFile)) end)
+    if ok and type(saved) == "table" and type(saved.url) == "string" and type(saved.token) == "string" then
+        coordination.url, coordination.token = saved.url, saved.token
+    end
+end
+
+local function teamRequest(method, path, body)
+    local requestFn = request or http_request or (syn and syn.request)
+    if type(requestFn) ~= "function" then return nil, "Executor HTTP request unavailable" end
+    if coordination.url == "" or coordination.token == "" then return nil, "Set coordinator address and key" end
+    local ok, response = pcall(requestFn, {
+        Url = coordination.url:gsub("/+$", "") .. path,
+        Method = method,
+        Headers = { ["Authorization"] = "Bearer " .. coordination.token, ["Content-Type"] = "application/json" },
+        Body = body and HttpService:JSONEncode(body) or nil,
+    })
+    if not ok or type(response) ~= "table" then return nil, "Coordinator request failed" end
+    local code = response.StatusCode or response.Status or 0
+    if code ~= 200 then
+        local decoded, result = pcall(function() return HttpService:JSONDecode(response.Body) end)
+        return nil, decoded and type(result) == "table" and result.error or ("Coordinator returned " .. tostring(code))
+    end
+    local decoded, result = pcall(function() return HttpService:JSONDecode(response.Body) end)
+    if not decoded then return nil, "Invalid coordinator response" end
+    return result
+end
+
+local function publishRoster()
+    local members = {}
+    for id, index in pairs(team) do members[tostring(id)] = index end
+    if not teamLeader or team[teamLeader] == nil then
+        coordination.status = "Select a leader with an index first"
+        return
+    end
+    local response, err = teamRequest("POST", "/roster", { leader = tostring(teamLeader), members = members })
+    coordination.status = response and "Roster saved" or err
+    if response then coordination.editing = false end
+end
+
+local function startCoordination()
+    TeleportService.TeleportInitFailed:Connect(function(player, result, message)
+        if teamEnv.WipCoordinationGeneration == coordinationGeneration and player == LocalPlayer then
+            coordination.status = "Join failed: " .. tostring(message)
+            warn("[WIP team] Join failed: " .. tostring(result) .. " " .. tostring(message))
+        end
+    end)
+    task.spawn(function()
+        local startupAt = os.clock()
+        while teamEnv.WipCoordinationGeneration == coordinationGeneration do
+            if coordination.url ~= "" and coordination.token ~= "" then
+                local state, err = teamRequest("GET", "/state")
+                if state and state.roster and type(state.roster.members) == "table" then
+                    local received = {}
+                    for id, index in pairs(state.roster.members) do received[tonumber(id)] = index end
+                    if not coordination.editing then
+                        team = received
+                        teamLeader = tonumber(state.roster.leader)
+                    end
+                    local remoteLeader = tonumber(state.roster.leader)
+                    local registered = received[LocalPlayer.UserId] ~= nil
+                    if registered then
+                        local char = LocalPlayer.Character
+                        local hum = char and char:FindFirstChildOfClass("Humanoid")
+                        local loaded = char and char:FindFirstChild("HumanoidRootPart") ~= nil and hum ~= nil and hum.Health > 0
+                        local heartbeat, hbErr = teamRequest("POST", "/heartbeat", {
+                            user_id = tostring(LocalPlayer.UserId), place = game.PlaceId, job = game.JobId, ready = not not loaded,
+                        })
+                        local present = true
+                        for id in pairs(received) do
+                            local member = Players:GetPlayerByUserId(id)
+                            local memberChar = member and member.Character
+                            local memberHum = memberChar and memberChar:FindFirstChildOfClass("Humanoid")
+                            if not memberChar or not memberChar:FindFirstChild("HumanoidRootPart") or not memberHum or memberHum.Health <= 0 then
+                                present = false
+                                break
+                            end
+                        end
+                        coordination.ready = state.all_ready == true and present
+                        if coordination.ready then coordination.waitForTeam = false end
+                        coordination.status = heartbeat and (coordination.ready and "All accounts ready" or "Waiting for team") or hbErr
+                        local leader = state.leader_location
+                        local oldJob = teamEnv.WipPreviousJob
+                        if heartbeat and loaded and LocalPlayer.UserId ~= remoteLeader and leader and leader.ready
+                            and leader.job ~= game.JobId and leader.job ~= oldJob
+                            and os.clock() - startupAt >= 30 and os.clock() - lastJoinAttempt >= 30 then
+                            lastJoinAttempt = os.clock()
+                            coordination.status = "Joining leader..."
+                            local ok, joinErr = pcall(function()
+                                TeleportService:TeleportToPlaceInstance(leader.place, leader.job, LocalPlayer)
+                            end)
+                            if not ok then coordination.status = "Join failed: " .. tostring(joinErr) end
+                        end
+                    else
+                        coordination.ready = false
+                        coordination.status = "Waiting for a roster containing this account"
+                    end
+                else
+                    coordination.ready = false
+                    coordination.status = err or "Waiting for roster"
+                end
+            end
+            task.wait(3)
+        end
+    end)
+end
+
+local function getTeamRank()
+    local players = Players:GetPlayers()
+    table.sort(players, function(a, b) return a.UserId < b.UserId end)
+    for i, p in ipairs(players) do
+        if p == LocalPlayer then return i - 1 end
+    end
+    return 0
+end
+
+-- My index: use the manually-configured team index if set, else auto-rank.
+local function getMyIndex()
+    local idx = team[LocalPlayer.UserId]
+    if idx ~= nil then return idx end
+    return getTeamRank()
+end
+
+local function instanceKey(inst)
+    local pos = getPos(inst)
+    if pos then
+        return inst.Name .. "|" .. tostring(math.floor(pos.X * 4))
+            .. "|" .. tostring(math.floor(pos.Z * 4))
+    end
+    return inst.Name
+end
+
+local function pickMine(list, keyFn)
+    if #list == 0 then return nil end
+    table.sort(list, function(a, b) return keyFn(a) < keyFn(b) end)
+    return list[(getMyIndex() % #list) + 1]
+end
+
+local function myEnemy()
+    local alive = {}
+    for _, e in ipairs(scanEnemies()) do
+        if isAlive(e) then alive[#alive + 1] = e end
+    end
+    return pickMine(alive, function(e) return e.model.Name end)
+end
+
+local failedPrompts = {}      -- prompt -> true (blacklisted until it clears)
+local promptActivatedAt = {}  -- prompt -> os.clock() when last activated
+
+local function myProximity()
+    local candidates = {}
+    for _, p in ipairs(scanProximities()) do
+        if not failedPrompts[p] then
+            candidates[#candidates + 1] = p
+        end
+    end
+    return pickMine(candidates, instanceKey)
+end
+
+-- Mark a prompt "failed/blocked" if it was activated but didn't disappear.
+local function updatePromptFailures()
+    for prompt, t in pairs(promptActivatedAt) do
+        local stillThere = false
+        pcall(function()
+            stillThere = prompt.Parent ~= nil and prompt.Enabled == true
+        end)
+
+        if not stillThere then
+            promptActivatedAt[prompt] = nil
+            failedPrompts[prompt] = nil
+        elseif os.clock() - t >= CFG.proximityFailTimeout then
+            failedPrompts[prompt] = true
+            promptActivatedAt[prompt] = nil
+        end
+    end
+end
+
+local function myPickup(needleLower)
+    local pickups = scanPickups()
+    if not pickups then return nil end
+    local matches = {}
+    for _, p in ipairs(pickups) do
+        if p.Name:lower():find(needleLower, 1, true) then
+            matches[#matches + 1] = p
+        end
+    end
+    return pickMine(matches, instanceKey)
+end
+
+local function getPlayerPos(player)
+    local char = player.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    return root and root.Position or nil
+end
+
+-- Nearest "non-set" (human) player, sharded so two bots split different targets.
+local function getFollowTarget()
+    local candidates = {}
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LocalPlayer and team[p.UserId] == nil then
+            candidates[#candidates + 1] = p
+        end
+    end
+    if #candidates == 0 then return nil end
+    return pickMine(candidates, function(p) return tostring(p.UserId) end)
+end
+
+-- ===== TEAM CONFIG UI =====
+
+local function buildTeamUI()
+    local CoreGui = game:GetService("CoreGui")
+    local old = CoreGui:FindFirstChild("wipTeamUI")
+    if old then old:Destroy() end
+
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "wipTeamUI"
+    gui.ResetOnSpawn = false
+    gui.Parent = CoreGui
+
+    local frame = Instance.new("Frame")
+    frame.Size = UDim2.new(0, 310, 0, 410)
+    frame.Position = UDim2.new(0, 8, 0.5, -150)
+    frame.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
+    frame.BackgroundTransparency = 0.15
+    frame.BorderSizePixel = 0
+    frame.Active = true
+    frame.Draggable = true
+    frame.Parent = gui
+
+    local title = Instance.new("TextLabel")
+    title.Size = UDim2.new(1, 0, 0, 24)
+    title.BackgroundTransparency = 1
+    title.Text = "Team: select indices and leader"
+    title.TextColor3 = Color3.fromRGB(255, 255, 255)
+    title.TextScaled = true
+    title.Font = Enum.Font.SourceSansBold
+    title.Parent = frame
+
+    local scroll = Instance.new("ScrollingFrame")
+    scroll.Size = UDim2.new(1, 0, 0, 170)
+    scroll.Position = UDim2.new(0, 0, 0, 28)
+    scroll.BackgroundTransparency = 1
+    scroll.BorderSizePixel = 0
+    scroll.ScrollBarThickness = 5
+    scroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+    scroll.Parent = frame
+
+    local list = Instance.new("UIListLayout")
+    list.SortOrder = Enum.SortOrder.Name
+    list.Padding = UDim.new(0, 4)
+    list.Parent = scroll
+
+    local function refresh()
+        for _, c in ipairs(scroll:GetChildren()) do
+            if c:IsA("Frame") then c:Destroy() end
+        end
+
+        local players = Players:GetPlayers()
+        table.sort(players, function(a, b) return a.UserId < b.UserId end)
+
+        for _, p in ipairs(players) do
+            local btn = Instance.new("TextButton")
+            btn.Size = UDim2.new(0.72, -8, 0, 30)
+            btn.BackgroundColor3 = Color3.fromRGB(50, 50, 50)
+            btn.BorderSizePixel = 0
+            btn.AutoButtonColor = true
+            btn.Font = Enum.Font.SourceSans
+            btn.TextScaled = true
+            btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+            local row = Instance.new("Frame")
+            row.Name = p.Name
+            row.Size = UDim2.new(1, -10, 0, 30)
+            row.BackgroundTransparency = 1
+            row.Parent = scroll
+            btn.Parent = row
+
+            local leadButton = Instance.new("TextButton")
+            leadButton.Size = UDim2.new(0.28, 0, 1, 0)
+            leadButton.Position = UDim2.new(0.72, 0, 0, 0)
+            leadButton.TextColor3 = Color3.new(1, 1, 1)
+            leadButton.TextScaled = true
+            leadButton.Parent = row
+
+            local function updateText()
+                local idx = team[p.UserId]
+                btn.Text = p.Name .. "  " .. (idx ~= nil and ("[" .. idx .. "]") or "off")
+                btn.BackgroundColor3 = (idx ~= nil) and Color3.fromRGB(0, 120, 200) or Color3.fromRGB(50, 50, 50)
+                leadButton.Text = teamLeader == p.UserId and "LEAD" or "Lead"
+                leadButton.BackgroundColor3 = teamLeader == p.UserId and Color3.fromRGB(0, 120, 80) or Color3.fromRGB(50, 50, 50)
+            end
+            updateText()
+
+            btn.MouseButton1Click:Connect(function()
+                coordination.editing = true
+                local cur = team[p.UserId]
+                if cur == nil then
+                    team[p.UserId] = 0
+                elseif cur < 9 then
+                    team[p.UserId] = cur + 1
+                else
+                    team[p.UserId] = nil
+                end
+                updateText()
+            end)
+            leadButton.MouseButton1Click:Connect(function()
+                coordination.editing = true
+                teamLeader = p.UserId
+                updateText()
+            end)
+        end
+
+        scroll.CanvasSize = UDim2.new(0, 0, 0, #players * 34 + 8)
+    end
+
+    local function field(y, placeholder, value)
+        local box = Instance.new("TextBox")
+        box.Size = UDim2.new(1, -10, 0, 26)
+        box.Position = UDim2.new(0, 5, 0, y)
+        box.BackgroundColor3 = Color3.fromRGB(45, 45, 45)
+        box.TextColor3 = Color3.new(1, 1, 1)
+        box.PlaceholderText = placeholder
+        box.ClearTextOnFocus = false
+        box.Text = value
+        box.TextSize = 16
+        box.Parent = frame
+        return box
+    end
+    local address = field(202, "Coordinator URL, e.g. http://192.168.1.2:8765", coordination.url)
+    local key = field(232, "Shared key (visible while entering)", coordination.token)
+    local function action(y, text, callback)
+        local btn = Instance.new("TextButton")
+        btn.Size = UDim2.new(1, -10, 0, 28)
+        btn.Position = UDim2.new(0, 5, 0, y)
+        btn.Text = text
+        btn.TextColor3 = Color3.new(1, 1, 1)
+        btn.BackgroundColor3 = Color3.fromRGB(0, 100, 150)
+        btn.Parent = frame
+        btn.MouseButton1Click:Connect(callback)
+    end
+    action(263, "Save connection", function()
+        coordination.url = address.Text:gsub("%s+", "")
+        coordination.token = key.Text
+        if type(writefile) == "function" then
+            local ok = pcall(writefile, coordinationFile, HttpService:JSONEncode({url = coordination.url, token = coordination.token}))
+            coordination.status = ok and "Connection saved" or "Could not save connection"
+        else
+            coordination.status = "No writefile: connection will not persist"
+        end
+    end)
+    action(295, "Publish selected roster", function() task.spawn(publishRoster) end)
+    local info = Instance.new("TextLabel")
+    info.Size = UDim2.new(1, -10, 0, 65)
+    info.Position = UDim2.new(0, 5, 0, 328)
+    info.BackgroundTransparency = 1
+    info.TextColor3 = Color3.new(1, 1, 1)
+    info.TextWrapped = true
+    info.TextSize = 15
+    info.Parent = frame
+
+    refresh()
+
+    spawn(function()
+        while gui.Parent do
+            info.Text = "Team: " .. coordination.status .. (coordination.editing and " (unsaved roster)" or "")
+            wait(3)
+            refresh()
+        end
+    end)
+end
+
+-- ===== ATTACK ZONES =====
+
+local activeZones = {}
+
+local function isZonePart(inst)
+    return inst:IsA("BasePart") and inst.Transparency < 0.99
+end
+
+local function initZoneWatch()
+    local bossFX = Workspace:FindFirstChild(CFG.bossFxFolder)
+    if not bossFX then return end
+
+    bossFX.DescendantAdded:Connect(function(inst)
+        if isZonePart(inst) then activeZones[inst] = true end
+    end)
+    bossFX.DescendantRemoving:Connect(function(inst)
+        activeZones[inst] = nil
+    end)
+
+    for _, d in ipairs(bossFX:GetDescendants()) do
+        if isZonePart(d) then activeZones[d] = true end
+    end
+end
+
+-- ===== STEERING =====
+
+local function nearestAliveDino(pos)
+    local best, bestDist = nil, math.huge
+    for _, e in ipairs(scanEnemies()) do
+        if isAlive(e) then
+            local ep = getEnemyPos(e)
+            if ep then
+                local d = (ep - pos).Magnitude
+                if d < bestDist then
+                    bestDist = d
+                    best = e
+                end
+            end
+        end
+    end
+    return best
+end
+
+-- Returns (dirUnit, inDanger). dirUnit is a horizontal Vector3, or nil.
+local function computeBestDirection(pos)
+    local toward = Vector3.zero
+    local target = myEnemy()
+    if target then
+        local tp = getEnemyPos(target)
+        if tp then
+            toward = tp - pos
+            toward = Vector3.new(toward.X, 0, toward.Z)
+            if toward.Magnitude > 0.01 then toward = toward.Unit end
+        end
+    end
+
+    local avoid = Vector3.zero
+    local inDanger = false
+
+    for zone in pairs(activeZones) do
+        if zone and zone.Parent then
+            local away = pos - zone.Position
+            away = Vector3.new(away.X, 0, away.Z)
+            local dist = away.Magnitude
+            local radius = math.max(zone.Size.X, zone.Size.Z) / 2
+            local reach = radius + CFG.dangerMargin
+
+            if dist < reach then
+                inDanger = true
+                local weight = 1 - (dist / reach)
+                if dist > 0.01 then
+                    avoid = avoid + away.Unit * weight
+                else
+                    avoid = avoid + Vector3.new(1, 0, 0) * weight
+                end
+            end
+        else
+            activeZones[zone] = nil
+        end
+    end
+
+    local dir = toward * CFG.towardWeight + avoid * CFG.avoidWeight
+    if dir.Magnitude < 0.01 then dir = toward end
+    if dir.Magnitude < 0.01 then return nil, inDanger end
+    return dir.Unit, inDanger
+end
+
+-- ===== MAP DETECTION =====
+
+local mapCenters = nil
+
+local function computeMapCenters()
+    local dm = Workspace:FindFirstChild("DungeonMap")
+    if not dm then return {} end
+
+    local centers = {}
+    for _, map in ipairs(dm:GetChildren()) do
+        local minX, minY, minZ = math.huge, math.huge, math.huge
+        local maxX, maxY, maxZ = -math.huge, -math.huge, -math.huge
+        local found = false
+
+        for _, d in ipairs(map:GetDescendants()) do
+            if d:IsA("BasePart") then
+                found = true
+                local p = d.Position
+                if p.X < minX then minX = p.X end
+                if p.Y < minY then minY = p.Y end
+                if p.Z < minZ then minZ = p.Z end
+                if p.X > maxX then maxX = p.X end
+                if p.Y > maxY then maxY = p.Y end
+                if p.Z > maxZ then maxZ = p.Z end
+            end
+        end
+
+        if found then
+            centers[map.Name] = Vector3.new(
+                (minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2
+            )
+        end
+    end
+    return centers
+end
+
+-- Current map name (e.g. "City"), matched against the active dungeon center.
+local function getCurrentMap()
+    if not mapCenters then
+        mapCenters = computeMapCenters()
+    end
+
+    local ref = Workspace:GetAttribute("DungeonCentre")
+    if type(ref) ~= "userdata" then
+        local char = LocalPlayer.Character
+        local root = char and char:FindFirstChild("HumanoidRootPart") or nil
+        ref = root and root.Position or nil
+    end
+    if not ref then return nil end
+
+    local best, bestDist = nil, math.huge
+    for name, c in pairs(mapCenters) do
+        local d = (c - ref).Magnitude
+        if d < bestDist then
+            bestDist = d
+            best = name
+        end
+    end
+    return best
+end
+
+-- ===== DODGE (avoid attack circles) =====
+-- Circle telegraph parts in BossFXLocal: while visible they're a warning, and
+-- when they disappear the attack lands. Stay out of their area for
+-- dodgeGhostSeconds after they vanish.
+
+local circleActive = {}   -- part -> { pos, radius }
+local circleGhosts = {}   -- list of { pos, radius, goneAt }
+
+local function isCirclePart(part)
+    if not part:IsA("BasePart") or part:IsA("MeshPart") then return false end
+    return part.Shape == Enum.PartType.Cylinder or part.Shape == Enum.PartType.Ball
+end
+
+local function initDodgeWatch()
+    local bossFX = Workspace:FindFirstChild("BossFXLocal")
+    if not bossFX then return end
+
+    bossFX.DescendantAdded:Connect(function(inst)
+        if isCirclePart(inst) then
+            circleActive[inst] = { pos = inst.Position, radius = inst.Size.X / 2 }
+        end
+    end)
+
+    bossFX.DescendantRemoving:Connect(function(inst)
+        local info = circleActive[inst]
+        if info then
+            circleGhosts[#circleGhosts + 1] = { pos = info.pos, radius = info.radius, goneAt = os.clock() }
+            circleActive[inst] = nil
+        end
+    end)
+
+    for _, d in ipairs(bossFX:GetDescendants()) do
+        if isCirclePart(d) then
+            circleActive[d] = { pos = d.Position, radius = d.Size.X / 2 }
+        end
+    end
+end
+
+local function getDodgeGoal(pos)
+    -- prune expired ghosts
+    local now = os.clock()
+    local kept = {}
+    for _, g in ipairs(circleGhosts) do
+        if now - g.goneAt < CFG.dodgeGhostSeconds then
+            kept[#kept + 1] = g
+        end
+    end
+    circleGhosts = kept
+
+    local best = nil
+    local bestDist = math.huge
+
+    local function consider(center, radius)
+        local dx, dz = pos.X - center.X, pos.Z - center.Z
+        local d = math.sqrt(dx * dx + dz * dz)
+        local safeR = radius + CFG.dodgeMargin
+        if d < safeR and d < bestDist then
+            bestDist = d
+            best = { center = center, safeR = safeR }
+        end
+    end
+
+    for _, info in pairs(circleActive) do
+        consider(info.pos, info.radius)
+    end
+    for _, g in ipairs(circleGhosts) do
+        consider(g.pos, g.radius)
+    end
+
+    if not best then return nil end
+
+    local away = Vector3.new(pos.X - best.center.X, 0, pos.Z - best.center.Z)
+    if away.Magnitude < 0.01 then away = Vector3.new(1, 0, 0) end
+    away = away.Unit
+    return {
+        kind = "dodge",
+        pos = Vector3.new(best.center.X + away.X * best.safeR, pos.Y, best.center.Z + away.Z * best.safeR),
+    }
+end
+
+-- ===== GOAL DECISION =====
+
+-- Returns a goal table or nil:
+--   { kind="potion", pos=Vector3 }
+--   { kind="weapon", pos=Vector3 }
+--   { kind="chase",  pos=Vector3, dir=Vector3, danger=bool }
+local weaponBuffUntil = 0
+local weaponTouchConnections = {}
+local armedWeapon = nil
+
+local function disarmWeaponTouch()
+    for _, c in ipairs(weaponTouchConnections) do
+        c:Disconnect()
+    end
+    weaponTouchConnections = {}
+    armedWeapon = nil
+end
+
+local function armWeaponTouch(pickup)
+    if armedWeapon == pickup then return end
+    disarmWeaponTouch()
+    armedWeapon = pickup
+    for _, d in ipairs(pickup:GetDescendants()) do
+        if d:IsA("BasePart") then
+            local conn = d.Touched:Connect(function(hit)
+                local char = LocalPlayer.Character
+                if char and hit:IsDescendantOf(char) then
+                    weaponBuffUntil = os.clock() + CFG.weaponBuffDuration
+                end
+            end)
+            table.insert(weaponTouchConnections, conn)
+        end
+    end
+end
+
+local function decideGoal(pos, humanoid)
+    local hpPct = humanoid.Health / humanoid.MaxHealth
+
+    -- 0) dodge attack circles (highest priority)
+    local dodge = getDodgeGoal(pos)
+    if dodge then return dodge end
+
+    -- 1) heal when low
+    if hpPct < CFG.potionHpPct then
+        local potion = myPickup("pickup_potion")
+        if potion then
+            local pp = getPos(potion)
+            if pp then return { kind = "potion", pos = pp } end
+        end
+    end
+
+    -- 2) grab weapon powerups (skip while the weapon buff is active)
+    if os.clock() >= weaponBuffUntil then
+        local weapon = myPickup("pickup_weapon")
+        if weapon then
+            local wp = getPos(weapon)
+            if wp then
+                armWeaponTouch(weapon)
+                return { kind = "weapon", pos = wp, pickup = weapon }
+            end
+        end
+    end
+
+    -- 3) activate proximity prompts (wave objectives)
+    local prox = myProximity()
+    if prox then
+        local pp = getPos(prox.Parent)
+        if pp then return { kind = "proximity", pos = pp, prompt = prox } end
+    end
+
+    -- 4) chase my assigned enemy (walk in arrow direction)
+    if myEnemy() then
+        local dir, danger = computeBestDirection(pos)
+        if dir then
+            return { kind = "chase", pos = pos + dir * CFG.walkStep, dir = dir, danger = danger }
+        end
+    end
+
+    -- 5) follow nearest non-set (human) player when idle
+    if followEnabled then
+        local target = getFollowTarget()
+        if target then
+            local tpos = getPlayerPos(target)
+            if tpos then return { kind = "follow", pos = tpos } end
+        end
+    end
+
+    return nil
+end
+
+local function goalDirection(pos, goal)
+    if goal.kind == "chase" then
+        return goal.dir
+    end
+    local d = goal.pos - pos
+    d = Vector3.new(d.X, 0, d.Z)
+    if d.Magnitude > 0.01 then return d.Unit end
+    return nil
+end
+
+local function goalColor(goal)
+    if goal.kind == "chase" then
+        return goal.danger and CFG.arrowDangerColor or CFG.arrowSafeColor
+    elseif goal.kind == "potion" then
+        return CFG.arrowPotionColor
+    elseif goal.kind == "weapon" then
+        return CFG.arrowWeaponColor
+    elseif goal.kind == "proximity" then
+        return CFG.proximityColor
+    elseif goal.kind == "dodge" then
+        return CFG.arrowDangerColor
+    end
+    return CFG.arrowSafeColor
+end
+
+-- ===== ESCAPE ARROW =====
+
+local arrowParts = {}
+
+local function buildArrow()
+    local LEN = CFG.arrowLength
+    local function part(name, size)
+        local p = Instance.new("Part")
+        p.Name = name
+        p.Anchored = true
+        p.CanCollide = false
+        p.CanQuery = false
+        p.CastShadow = false
+        p.Material = Enum.Material.Neon
+        p.Size = size
+        p.Transparency = 1
+        p.Parent = Workspace
+        return p
+    end
+
+    arrowParts.shaft = part("wipArrowShaft", Vector3.new(0.25, 0.25, LEN))
+    arrowParts.fin1  = part("wipArrowFin1",  Vector3.new(0.25, 0.25, LEN * 0.3))
+    arrowParts.fin2  = part("wipArrowFin2",  Vector3.new(0.25, 0.25, LEN * 0.3))
+end
+
+local function updateArrow(origin, dir, color)
+    local LEN = CFG.arrowLength
+    local tip = origin + dir * LEN
+
+    arrowParts.shaft.CFrame = CFrame.lookAt(origin + dir * (LEN / 2), tip)
+    arrowParts.shaft.Color = color
+    arrowParts.shaft.Transparency = 0
+
+    local finLen = LEN * 0.3
+    local ang = math.rad(38)
+    local rev = -dir
+    local f1 = CFrame.Angles(0, ang, 0) * rev
+    local f2 = CFrame.Angles(0, -ang, 0) * rev
+
+    arrowParts.fin1.CFrame = CFrame.lookAt(tip + f1 * (finLen / 2), tip + f1 * finLen)
+    arrowParts.fin2.CFrame = CFrame.lookAt(tip + f2 * (finLen / 2), tip + f2 * finLen)
+    arrowParts.fin1.Color = color
+    arrowParts.fin2.Color = color
+    arrowParts.fin1.Transparency = 0
+    arrowParts.fin2.Transparency = 0
+end
+
+local function hideArrow()
+    for _, p in pairs(arrowParts) do
+        p.Transparency = 1
+    end
+end
+
+-- ===== ESP (enemy highlights + HP, pickup labels) =====
+
+local enemyESP = {}
+local pickupLabels = {}
+local proximityVisuals = {}
+
+local currentMapLabel = nil
+local currentMapLabelChar = nil
+
+local function updateMapLabel()
+    local char = LocalPlayer.Character
+    if not char then
+        if currentMapLabel then
+            currentMapLabel:Destroy()
+            currentMapLabel = nil
+        end
+        currentMapLabelChar = nil
+        return
+    end
+
+    if currentMapLabelChar ~= char then
+        if currentMapLabel then currentMapLabel:Destroy() end
+        currentMapLabel = makeBillboard("Map: ?", char, Color3.fromRGB(255, 255, 255), 5.5)
+        currentMapLabelChar = char
+    end
+
+    currentMapLabel.TextLabel.Text = "Map: " .. (getCurrentMap() or "?")
+end
+
+local function updateESP()
+    -- enemies
+    local seen = {}
+    for _, e in ipairs(scanEnemies()) do
+        seen[e.model] = true
+        local entry = enemyESP[e.model]
+        if isAlive(e) then
+            local hp = tostring(math.floor(e.humanoid.Health))
+                .. " / " .. tostring(math.floor(e.humanoid.MaxHealth))
+            if not entry then
+                entry = {
+                    highlights = highlightModel(e.model, CFG.aliveColor),
+                    label = makeBillboard(e.model.Name .. "\n" .. hp, e.model, CFG.aliveColor, 4),
+                }
+                enemyESP[e.model] = entry
+            else
+                entry.label.TextLabel.Text = e.model.Name .. "\n" .. hp
+            end
+        elseif entry then
+            clearHighlight(entry.highlights)
+            entry.label:Destroy()
+            enemyESP[e.model] = nil
+        end
+    end
+    for model, entry in pairs(enemyESP) do
+        if not seen[model] then
+            clearHighlight(entry.highlights)
+            entry.label:Destroy()
+            enemyESP[model] = nil
+        end
+    end
+
+    -- pickups
+    local seenP = {}
+    local pickups = scanPickups()
+    if pickups then
+        for _, p in ipairs(pickups) do
+            seenP[p] = true
+            if not pickupLabels[p] then
+                pickupLabels[p] = makeBillboard(p.Name, p, CFG.pickupColor, 3)
+            end
+        end
+    end
+    for p, label in pairs(pickupLabels) do
+        if not seenP[p] then
+            label:Destroy()
+            pickupLabels[p] = nil
+        end
+    end
+
+    -- proximity prompts
+    local seenProx = {}
+    for _, p in ipairs(scanProximities()) do
+        seenProx[p] = true
+        if not proximityVisuals[p] then
+            local host = p.Parent
+            if host then
+                proximityVisuals[p] = {
+                    label = makeBillboard(p.Name, host, CFG.proximityColor, 3.5),
+                    highlights = highlightHost(host, CFG.proximityColor),
+                }
+            end
+        end
+    end
+    for p, v in pairs(proximityVisuals) do
+        if not seenProx[p] then
+            v.label:Destroy()
+            clearHighlight(v.highlights)
+            proximityVisuals[p] = nil
+        end
+    end
+
+    updateMapLabel()
+end
+
+local function clearAllESP()
+    for _, entry in pairs(enemyESP) do
+        clearHighlight(entry.highlights)
+        entry.label:Destroy()
+    end
+    enemyESP = {}
+
+    for _, label in pairs(pickupLabels) do
+        label:Destroy()
+    end
+    pickupLabels = {}
+
+    for _, v in pairs(proximityVisuals) do
+        v.label:Destroy()
+        clearHighlight(v.highlights)
+    end
+    proximityVisuals = {}
+
+    if currentMapLabel then
+        currentMapLabel:Destroy()
+        currentMapLabel = nil
+    end
+    currentMapLabelChar = nil
+end
+
+-- ===== AUTOWALK =====
+
+local currentGoal = nil
+local lastProximityActivate = 0
+
+-- anti-stuck state
+local lastPos = nil
+local stuckTime = 0
+local recoveryUntil = 0
+local recoveryDir = nil
+local recoveryIndex = 0
+
+local function controlBot(humanoid, root)
+    updatePromptFailures()
+
+    if not humanoid or not root then return end
+
+    if os.clock() < recoveryUntil and recoveryDir then
+        humanoid:MoveTo(root.Position + recoveryDir * CFG.stuckSideStep)
+        return
+    end
+
+    if currentGoal and currentGoal.pos then
+        humanoid:MoveTo(currentGoal.pos)
+
+        if currentGoal.kind == "proximity" and currentGoal.prompt then
+            local p = currentGoal.prompt
+            local d = (root.Position - currentGoal.pos).Magnitude
+            if d <= (p.MaxActivationDistance or 10) then
+                local now = os.clock()
+                if now - lastProximityActivate >= CFG.proximityActivateCooldown then
+                    lastProximityActivate = now
+                    promptActivatedAt[p] = now
+                    activateProximityAsync(p)
+                end
+            end
+        end
+
+    else
+        humanoid:MoveTo(root.Position)
+    end
+end
+
+-- ===== CONTROLS (keybinds + status) =====
+
+local UserInputService = game:GetService("UserInputService")
+local statusLabel = nil
+local clickButton = nil
+local inputConnection = nil
+
+local function updateStatus()
+    if statusLabel then
+        statusLabel.Text = "[" .. CFG.keyToggleMaster.Name .. "] Bot: " .. (botEnabled and "ON" or "OFF")
+            .. "   [" .. CFG.keyToggleFollow.Name .. "] Follow: " .. (followEnabled and "ON" or "OFF")
+            .. "   [" .. CFG.keyToggleAim.Name .. "] Aim: " .. (aimClickEnabled and "ON" or "OFF")
+    end
+    if clickButton then
+        clickButton.Text = "[" .. CFG.keyToggleAim.Name .. "] Item click: " .. (aimClickEnabled and "ON" or "OFF")
+        clickButton.BackgroundColor3 = aimClickEnabled and Color3.fromRGB(0, 120, 80) or Color3.fromRGB(75, 75, 75)
+    end
+end
+
+local function initControls()
+    local CoreGui = game:GetService("CoreGui")
+    local old = CoreGui:FindFirstChild("wipStatus")
+    if old then old:Destroy() end
+
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "wipStatus"
+    gui.ResetOnSpawn = false
+    gui.Parent = CoreGui
+
+    local panel = Instance.new("Frame")
+    panel.Size = UDim2.new(0, 480, 0, 52)
+    panel.Position = UDim2.new(0, 8, 0, 4)
+    panel.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
+    panel.BackgroundTransparency = 0.2
+    panel.BorderSizePixel = 0
+    panel.Active = true
+    panel.Draggable = true
+    panel.Parent = gui
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(1, 0, 0, 22)
+    lbl.BackgroundTransparency = 1
+    lbl.TextColor3 = Color3.fromRGB(255, 255, 255)
+    lbl.TextScaled = true
+    lbl.Font = Enum.Font.SourceSansBold
+    lbl.Parent = panel
+    statusLabel = lbl
+
+    local button = Instance.new("TextButton")
+    button.Size = UDim2.new(0, 190, 0, 25)
+    button.Position = UDim2.new(0, 4, 0, 24)
+    button.BorderSizePixel = 0
+    button.TextColor3 = Color3.fromRGB(255, 255, 255)
+    button.TextScaled = true
+    button.Font = Enum.Font.SourceSansBold
+    button.Parent = panel
+    clickButton = button
+    button.MouseButton1Click:Connect(function()
+        aimClickEnabled = not aimClickEnabled
+        updateStatus()
+    end)
+    updateStatus()
+
+    if inputConnection then inputConnection:Disconnect() end
+    inputConnection = UserInputService.InputBegan:Connect(function(input)
+        if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
+        if UserInputService:GetFocusedTextBox() then return end
+        if input.KeyCode == CFG.keyToggleMaster then
+            botEnabled = not botEnabled
+            updateStatus()
+        elseif input.KeyCode == CFG.keyToggleFollow then
+            followEnabled = not followEnabled
+            updateStatus()
+        elseif input.KeyCode == CFG.keyToggleAim then
+            aimClickEnabled = not aimClickEnabled
+            updateStatus()
+        end
+    end)
+end
+
+-- ===== ATTACK (spam Q in melee range) =====
+
+local lastAttack = 0
+local attackHeld = false
+
+local function sendKey(key)
+    if attackHeld or type(keypress) ~= "function" or type(keyrelease) ~= "function" then return end
+    attackHeld = true
+    task.spawn(function()
+        local pressed = pcall(keypress, key)
+        if pressed then task.wait(CFG.attackHold) end
+        pcall(keyrelease, key)
+        lastAttack = os.clock()
+        attackHeld = false
+    end)
+end
+
+local function enemyTouchesCharacter(enemy, character)
+    if not enemy or not enemy.model or not enemy.model.Parent or not character then return false end
+    local ok, aCF, aSize, bCF, bSize = pcall(function()
+        local ac, as = character:GetBoundingBox()
+        local bc, bs = enemy.model:GetBoundingBox()
+        return ac, as, bc, bs
+    end)
+    if not ok then return false end
+
+    -- Separating-axis test for the two oriented model bounding boxes.
+    local a = { aCF.RightVector, aCF.UpVector, aCF.LookVector }
+    local b = { bCF.RightVector, bCF.UpVector, bCF.LookVector }
+    local ah = { aSize.X / 2, aSize.Y / 2, aSize.Z / 2 }
+    local bh = { bSize.X / 2, bSize.Y / 2, bSize.Z / 2 }
+    local delta = bCF.Position - aCF.Position
+    local function separated(axis)
+        if axis.Magnitude < 1e-6 then return false end
+        axis = axis.Unit
+        local ra, rb = 0, 0
+        for i = 1, 3 do
+            ra = ra + ah[i] * math.abs(axis:Dot(a[i]))
+            rb = rb + bh[i] * math.abs(axis:Dot(b[i]))
+        end
+        return math.abs(delta:Dot(axis)) > ra + rb + 0.01
+    end
+    for i = 1, 3 do
+        if separated(a[i]) or separated(b[i]) then return false end
+        for j = 1, 3 do
+            if separated(a[i]:Cross(b[j])) then return false end
+        end
+    end
+    return true
+end
+
+local function doAttack(enemy, root)
+    if not enemy or not root then return end
+    if not enemyTouchesCharacter(enemy, root.Parent) then return end
+
+    local now = os.clock()
+    if attackHeld or now - lastAttack < CFG.attackInterval then return end
+
+    sendKey(CFG.attackKey)
+end
+
+-- ===== CAMERA + CLICK AIM =====
+
+local lastClick = 0
+
+local function faceWorld(pos)
+    local cam = workspace.CurrentCamera
+    if not cam or not pos then return end
+    if cam.CameraType ~= Enum.CameraType.Scriptable then
+        cam.CameraType = Enum.CameraType.Scriptable
+    end
+
+    -- anchor the camera to the player (head/root) so it follows them
+    local char = LocalPlayer.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart") or nil
+    local head = char and char:FindFirstChild("Head") or nil
+    local anchor = (head and head.Position) or (root and root.Position) or cam.CFrame.Position
+
+    local target = CFrame.lookAt(anchor, pos)
+    local currentRotation = cam.CFrame - cam.CFrame.Position
+    local targetRotation = target - target.Position
+    local rotation = currentRotation:Lerp(targetRotation, CFG.cameraSmooth)
+    -- Keep the viewpoint at the head every frame; only the rotation is smoothed.
+    cam.CFrame = CFrame.new(anchor) * rotation
+end
+
+local function releaseCamera()
+    local cam = workspace.CurrentCamera
+    if cam and cam.CameraType == Enum.CameraType.Scriptable then
+        cam.CameraType = Enum.CameraType.Custom
+    end
+end
+
+local function mouseMoveTo(x, y)
+    if type(mousemoveabs) == "function" then
+        if pcall(mousemoveabs, x, y) then return true end
+    end
+    if type(mousemoverel) == "function" then
+        local mloc = UserInputService:GetMouseLocation()
+        return pcall(mousemoverel, x - mloc.X, y - mloc.Y)
+    end
+    return false
+end
+
+local function mouseClick()
+    if type(mouse1click) == "function" then
+        if pcall(mouse1click) then return end
+    end
+    if type(mouse1press) == "function" and type(mouse1release) == "function" then
+        pcall(mouse1press)
+        pcall(mouse1release)
+    end
+end
+
+local function rayHitsEnemy(cam, x, y, enemy, character)
+    local ray = cam:ScreenPointToRay(x, y)
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = { character }
+    local hit = Workspace:Raycast(ray.Origin, ray.Direction * 1000, params)
+    return hit and hit.Instance:IsDescendantOf(enemy.model)
+end
+
+local function clickEnemy(enemy, character)
+    local cam = workspace.CurrentCamera
+    if not cam or not enemy.model or not enemy.model.Parent then return end
+    local cursor = UserInputService:GetMouseLocation()
+    if rayHitsEnemy(cam, cursor.X, cursor.Y, enemy, character) then
+        mouseClick()
+        return
+    end
+    -- Try visible part centers. A ray must reach the NPC before anything else.
+    for _, part in ipairs(enemy.model:GetDescendants()) do
+        if part:IsA("BasePart") and part.Transparency < 1 then
+            local point, onScreen = cam:WorldToScreenPoint(part.Position)
+            if onScreen and point.Z > 0 and rayHitsEnemy(cam, point.X, point.Y, enemy, character) then
+                mouseMoveTo(point.X, point.Y)
+                return -- verify the actual cursor ray on a later frame before clicking
+            end
+        end
+    end
+end
+
+-- ===== MAIN LOOP =====
+
+local WIP_ARROW_NAMES = { "wipArrowShaft", "wipArrowFin1", "wipArrowFin2" }
+local loopConnection = nil
+local espAccum = 0
+local controlAccum = 0
+local stuckCheckAccum = 0
+
+local function cleanupWipInstances()
+    for _, name in ipairs(WIP_ARROW_NAMES) do
+        local old = Workspace:FindFirstChild(name)
+        if old then old:Destroy() end
+    end
+end
+
+local function step(dt)
+    local char = LocalPlayer.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart") or nil
+    local humanoid = char and char:FindFirstChildOfClass("Humanoid") or nil
+
+    if not botEnabled or (coordination.waitForTeam and coordination.url ~= "" and coordination.token ~= "") then
+        hideArrow()
+        currentGoal = nil
+        disarmWeaponTouch()
+        releaseCamera()
+        if humanoid and root then
+            humanoid:MoveTo(root.Position)
+        end
+        clearAllESP()
+        return
+    end
+
+    local origin = nil
+    if root then
+        local torso = char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso")
+        origin = (torso and torso:IsA("BasePart")) and torso.Position or root.Position
+    end
+
+    -- decide goal
+    if origin and humanoid and humanoid.Health > 0 then
+        currentGoal = decideGoal(origin, humanoid)
+    else
+        currentGoal = nil
+    end
+
+    -- keep the weapon touch watcher armed only while chasing a weapon
+    if currentGoal and currentGoal.kind == "weapon" then
+        -- armed by decideGoal
+    else
+        disarmWeaponTouch()
+    end
+
+    -- attack my assigned enemy when in melee range (skip while dodging)
+    if not (currentGoal and currentGoal.kind == "dodge") then
+        doAttack(myEnemy(), root)
+    end
+
+    -- aim camera at the current target (smooth)
+    local enemy = myEnemy()
+    local enemyPos = enemy and getEnemyPos(enemy) or nil
+    local clickTargetInRange = aimClickEnabled and root and enemyPos
+        and (enemyPos - root.Position).Magnitude <= CFG.clickRange
+    local aimTarget = clickTargetInRange and enemyPos or (currentGoal and currentGoal.pos or nil)
+    if not aimTarget and enemy then
+        aimTarget = getEnemyPos(enemy)
+    end
+    if aimTarget then
+        faceWorld(aimTarget)
+    else
+        releaseCamera()
+    end
+
+    -- mouse click enemies (toggle)
+    if clickTargetInRange and not (currentGoal and currentGoal.kind == "dodge") then
+            local now = os.clock()
+            if now - lastClick >= CFG.clickInterval then
+                lastClick = now
+                clickEnemy(enemy, char)
+            end
+    end
+
+    -- arrow
+    if currentGoal then
+        local dir = goalDirection(origin, currentGoal)
+        if dir then
+            updateArrow(origin, dir, goalColor(currentGoal))
+        else
+            hideArrow()
+        end
+    else
+        hideArrow()
+    end
+
+    -- anti-stuck (throttled position check)
+    stuckCheckAccum = stuckCheckAccum + dt
+    if stuckCheckAccum >= CFG.stuckCheckInterval then
+        stuckCheckAccum = 0
+        if currentGoal and currentGoal.pos and root and humanoid then
+            local pos = root.Position
+            if lastPos then
+                local moved = (pos - lastPos).Magnitude
+                if moved < CFG.stuckMoveThreshold then
+                    stuckTime = stuckTime + CFG.stuckCheckInterval
+                else
+                    stuckTime = 0
+                end
+            end
+            lastPos = pos
+
+            if stuckTime >= CFG.stuckTimeThreshold then
+                stuckTime = 0
+                humanoid.Jump = true
+                local dir = currentGoal.pos - pos
+                dir = Vector3.new(dir.X, 0, dir.Z)
+                if dir.Magnitude < 0.1 then dir = Vector3.new(1, 0, 0) end
+                dir = dir.Unit
+                local side = Vector3.new(-dir.Z, 0, dir.X)
+                local escapes = { side, -side, -dir }
+                recoveryIndex = recoveryIndex + 1
+                recoveryDir = escapes[((recoveryIndex - 1) % 3) + 1]
+                recoveryUntil = os.clock() + CFG.stuckRecoverTime
+            end
+        else
+            lastPos = nil
+            stuckTime = 0
+        end
+    end
+
+    -- autowalk (throttled)
+    controlAccum = controlAccum + dt
+    if controlAccum >= CFG.controlInterval then
+        controlAccum = 0
+        controlBot(humanoid, root)
+    end
+
+    -- enemy/pickup ESP (throttled)
+    espAccum = espAccum + dt
+    if espAccum >= CFG.espInterval then
+        espAccum = 0
+        updateESP()
+    end
+end
+
+local function start()
+    cleanupWipInstances()
+    buildTeamUI()
+    initControls()
+    buildArrow()
+    initZoneWatch()
+    initDodgeWatch()
+    espAccum = 0
+    controlAccum = 0
+
+    if loopConnection then
+        loopConnection:Disconnect()
+    end
+    loopConnection = RunService.RenderStepped:Connect(step)
+end
+
+-- Queue the locally installed copy for the next server in this experience.
+-- Run tools/install-wip-teleport.lua after changes to refresh that copy.
+local function queueWipTeleport()
+    local queue = queue_on_teleport or queueonteleport or (syn and syn.queue_on_teleport)
+    if type(queue) ~= "function" then
+        warn("[WIP] Teleport persistence unavailable: executor has no queue_on_teleport.")
+        return
+    end
+    if type(readfile) ~= "function" then
+        warn("[WIP] Teleport persistence unavailable: executor has no readfile.")
+        return
+    end
+    local ok, source = pcall(readfile, "robloxlua-wip-teleport.lua")
+    if not ok or type(source) ~= "string" or #source == 0 then
+        warn("[WIP] Teleport copy missing; run the generated teleport installer first.")
+        return
+    end
+    local env = type(getgenv) == "function" and getgenv() or _G
+    if env.WipTeleportQueuedForJob == game.JobId then return end
+    local payload = ([=[
+        if not game:IsLoaded() then game.Loaded:Wait() end
+        if game.GameId ~= %s then return end
+        local env = type(getgenv) == "function" and getgenv() or _G
+        env.WipPreviousJob = %q
+        local ok, source = pcall(readfile, "robloxlua-wip-teleport.lua")
+        if not ok then warn("[WIP] Teleport reload failed: " .. tostring(source)); return end
+        local chunk, err = loadstring(source)
+        if not chunk then warn("[WIP] Teleport reload compile failed: " .. tostring(err)); return end
+        chunk()
+    ]=]):format(tostring(game.GameId), game.JobId)
+    local queued, err = pcall(queue, payload)
+    if queued then
+        env.WipTeleportQueuedForJob = game.JobId
+        print("[WIP] Queued for the next server in this experience.")
+    else
+        warn("[WIP] Could not queue teleport reload: " .. tostring(err))
+    end
+end
+
+-- Boot and register the next teleport after the game has loaded.
+if game:IsLoaded() then
+    start()
+else
+    game.Loaded:Wait()
+    start()
+end
+queueWipTeleport()
+startCoordination()
+
+-- Re-attach character-dependent visuals after a respawn (soft teleport).
+LocalPlayer.CharacterAdded:Connect(function()
+    currentMapLabelChar = nil
+end)

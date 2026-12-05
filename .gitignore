@@ -4,3 +4,7 @@ userIds/
 *.db
 .DS_Store
 node_modules/
+tools/team-key.txt
+tools/team-roster.json
+tools/team-roster.tmp
+tools/__pycache__/
