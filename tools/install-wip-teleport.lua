@@ -32,6 +32,7 @@ local source = [====[--[[
 
 -- ===== CONFIG =====
 local CFG = {
+    walkSpeed = 30,          -- measured normal speed; restore on change and respawn
     npcFolder        = "NPC",
     pickupFolder     = "DungeonPickups",
     bossFxFolder     = "BossFXLocal",
@@ -1486,6 +1487,31 @@ end
 
 local WIP_ARROW_NAMES = { "wipArrowShaft", "wipArrowFin1", "wipArrowFin2" }
 local loopConnection = nil
+local walkSpeedConnection = nil
+local walkSpeedActive = true
+
+local function watchWalkSpeed(character)
+    if walkSpeedConnection then walkSpeedConnection:Disconnect(); walkSpeedConnection = nil end
+    task.spawn(function()
+        local humanoid = character:WaitForChild("Humanoid", 15)
+        if not walkSpeedActive or character ~= LocalPlayer.Character or not humanoid or not humanoid:IsA("Humanoid") then return end
+        local pending = false
+        local function restore()
+            if pending then return end
+            pending = true
+            task.defer(function()
+                pending = false
+                if walkSpeedActive and character == LocalPlayer.Character and humanoid.Parent
+                    and humanoid.Health > 0 and humanoid.WalkSpeed ~= CFG.walkSpeed then
+                    local ok, err = pcall(function() humanoid.WalkSpeed = CFG.walkSpeed end)
+                    if not ok then warn("[WIP] Could not restore WalkSpeed: " .. tostring(err)) end
+                end
+            end)
+        end
+        walkSpeedConnection = humanoid:GetPropertyChangedSignal("WalkSpeed"):Connect(restore)
+        restore()
+    end)
+end
 local espAccum = 0
 local controlAccum = 0
 local stuckCheckAccum = 0
@@ -1655,6 +1681,7 @@ local function start()
     buildArrow()
     initZoneWatch()
     initDodgeWatch()
+    if LocalPlayer.Character then watchWalkSpeed(LocalPlayer.Character) end
     espAccum = 0
     controlAccum = 0
 
@@ -1665,6 +1692,8 @@ local function start()
 end
 
 stopWip = function()
+    walkSpeedActive = false
+    if walkSpeedConnection then walkSpeedConnection:Disconnect(); walkSpeedConnection = nil end
     teamEnv.WipCoordinationGeneration = coordinationGeneration + 1
     if loopConnection then loopConnection:Disconnect(); loopConnection = nil end
     if inputConnection then inputConnection:Disconnect(); inputConnection = nil end
@@ -1740,6 +1769,7 @@ startCoordination()
 -- Re-attach character-dependent visuals after a respawn (soft teleport).
 track(LocalPlayer.CharacterAdded:Connect(function()
     currentMapLabelChar = nil
+    watchWalkSpeed(LocalPlayer.Character)
 end))
 ]====]
 if type(writefile) ~= "function" then
