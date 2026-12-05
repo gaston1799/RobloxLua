@@ -1597,6 +1597,20 @@ local function isOutsideDungeon(root, pad)
     return (root.Position - pad.Position).Magnitude < nearestMap
 end
 
+local lastDungeonJump = 0
+local function jumpWhileWaitingAtPad(root, humanoid, pad)
+    if not autoDungeonEnabled or not root or not humanoid or humanoid.Health <= 0 or not pad then return end
+    local offset = root.Position - pad.Position
+    local horizontalDistance = Vector3.new(offset.X, 0, offset.Z).Magnitude
+    local nearby = math.max(pad.Size.X, pad.Size.Z) / 2 + 8
+    if horizontalDistance > nearby or math.abs(offset.Y) > 15 then return end
+    local now = os.clock()
+    if now - lastDungeonJump >= 3 then
+        lastDungeonJump = now
+        humanoid.Jump = true
+    end
+end
+
 local function moveToDungeonPad(root, humanoid, pad, dt)
     hideArrow()
     currentGoal = nil
@@ -1612,6 +1626,7 @@ local function moveToDungeonPad(root, humanoid, pad, dt)
         pauseMovement(humanoid, root)
         return
     end
+    jumpWhileWaitingAtPad(root, humanoid, pad)
     if not coordination.ready or not teamLeader or team[LocalPlayer.UserId] == nil then
         coordination.dungeonStatus = "Waiting for all selected accounts"
         pauseMovement(humanoid, root)
@@ -1663,6 +1678,10 @@ local function step(dt)
         disarmWeaponTouch()
         releaseCamera()
         pauseMovement(humanoid, root)
+        if botEnabled then
+            local pad = dungeonEntrancePart()
+            if pad and isOutsideDungeon(root, pad) then jumpWhileWaitingAtPad(root, humanoid, pad) end
+        end
         clearAllESP()
         return
     end
