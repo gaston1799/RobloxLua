@@ -742,6 +742,7 @@ end
 -- ===== MAP DETECTION =====
 
 local mapCenters = nil
+local nextMapScan = 0
 
 local function computeMapCenters()
     local dm = Workspace:FindFirstChild("DungeonMap")
@@ -777,8 +778,9 @@ end
 
 -- Current map name (e.g. "City"), matched against the active dungeon center.
 local function getCurrentMap()
-    if not mapCenters then
+    if not mapCenters or (not next(mapCenters) and os.clock() >= nextMapScan) then
         mapCenters = computeMapCenters()
+        nextMapScan = os.clock() + 5
     end
 
     local ref = Workspace:GetAttribute("DungeonCentre")
@@ -1074,7 +1076,7 @@ local function updateMapLabel()
         currentMapLabelChar = char
     end
 
-    currentMapLabel.TextLabel.Text = "Map: " .. (getCurrentMap() or "?")
+    currentMapLabel.TextLabel.Text = "Map: " .. (getCurrentMap() or "Unknown - dungeon start needed")
 end
 
 local function updateESP()
@@ -1483,6 +1485,22 @@ local function step(dt)
     if root then
         local torso = char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso")
         origin = (torso and torso:IsA("BasePart")) and torso.Position or root.Position
+    end
+
+    -- An unknown map is treated as outside the dungeon. The entrance position
+    -- is not configured yet, so wait instead of walking toward dungeon targets.
+    if origin and not getCurrentMap() then
+        hideArrow()
+        currentGoal = nil
+        disarmWeaponTouch()
+        releaseCamera()
+        if humanoid then humanoid:MoveTo(root.Position) end
+        espAccum = espAccum + dt
+        if espAccum >= CFG.espInterval then
+            espAccum = 0
+            updateMapLabel()
+        end
+        return
     end
 
     -- decide goal
