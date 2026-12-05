@@ -1,12 +1,12 @@
 {
   "userId": 1942485591,
   "displayName": "Levi",
-  "status": "in-game",
-  "placeId": 101277003916102,
-  "jobId": "5f148156-23e1-4480-9c95-7dfedff3771b",
-  "join": "roblox://placeId=101277003916102&gameInstanceId=5f148156-23e1-4480-9c95-7dfedff3771b",
+  "status": "online",
+  "placeId": null,
+  "jobId": null,
+  "join": null,
   "follow": "roblox://followUserId=1942485591",
-  "web": "https://www.roblox.com/games/start?placeId=101277003916102&gameInstanceId=5f148156-23e1-4480-9c95-7dfedff3771b",
-  "location": "Hyper Realistic Ragdoll",
-  "updatedAt": 1796443066070
+  "web": null,
+  "location": "Website",
+  "updatedAt": 1796443726411
 }
