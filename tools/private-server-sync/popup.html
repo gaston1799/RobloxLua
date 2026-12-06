@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>WIP private servers</title>
+  <style>
+    body { width: 340px; margin: 14px; color: #eee; background: #202329; font: 14px system-ui, sans-serif; }
+    p { line-height: 1.4; }
+    input, button { box-sizing: border-box; width: 100%; margin-top: 8px; padding: 8px; }
+    button { cursor: pointer; }
+    #status { white-space: pre-wrap; overflow-wrap: anywhere; }
+    li { margin: 7px 0; overflow-wrap: anywhere; }
+    a { color: #98cfff; }
+  </style>
+</head>
+<body>
+  <h2>Shared private servers</h2>
+  <p>Sign in to the bot account on Roblox in this browser. Enter the team key once on each PC.</p>
+  <label for="key">LAN team key</label>
+  <input id="key" type="password" autocomplete="off" placeholder="Leave empty to keep the saved key">
+  <button id="save">Save key and sync</button>
+  <button id="sync">Sync now</button>
+  <p id="status" role="status">Loading…</p>
+  <ul id="servers"></ul>
+  <p><a href="https://www.roblox.com/games/5712833750" target="_blank" rel="noopener noreferrer">Open the Roblox experience</a></p>
+  <script src="popup.js"></script>
+</body>
+</html>

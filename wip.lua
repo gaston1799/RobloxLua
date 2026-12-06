@@ -353,6 +353,68 @@ local function requestRosterPublish()
     end)
 end
 
+local function showPrivateServers()
+    local data, err = teamRequest("GET", "/private-servers?place=5712833750")
+    if lifecycleEnv.WipStop ~= stopWip then return end
+    local core = game:GetService("CoreGui")
+    local old = core:FindFirstChild("wipPrivateServers")
+    if old then old:Destroy() end
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "wipPrivateServers"
+    gui.ResetOnSpawn = false
+    gui.Parent = core
+    local frame = Instance.new("Frame")
+    frame.Size = UDim2.new(0, 320, 0, 240)
+    frame.Position = UDim2.new(0.5, -160, 0.5, -120)
+    frame.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
+    frame.Active = true
+    frame.Draggable = true
+    frame.Parent = gui
+    local title = Instance.new("TextLabel")
+    title.Size = UDim2.new(1, -42, 0, 30)
+    title.BackgroundTransparency = 1
+    title.TextColor3 = Color3.new(1, 1, 1)
+    title.TextSize = 17
+    title.Text = "Shared private servers"
+    title.Parent = frame
+    local close = Instance.new("TextButton")
+    close.Size = UDim2.new(0, 36, 0, 28)
+    close.Position = UDim2.new(1, -38, 0, 1)
+    close.Text = "X"
+    close.Parent = frame
+    close.MouseButton1Click:Connect(function() gui:Destroy() end)
+    local scroll = Instance.new("ScrollingFrame")
+    scroll.Size = UDim2.new(1, -12, 1, -40)
+    scroll.Position = UDim2.new(0, 6, 0, 34)
+    scroll.BackgroundTransparency = 1
+    scroll.ScrollBarThickness = 5
+    scroll.Parent = frame
+    local list = Instance.new("TextLabel")
+    list.BackgroundTransparency = 1
+    list.TextColor3 = Color3.new(1, 1, 1)
+    list.TextSize = 15
+    list.TextWrapped = true
+    list.TextXAlignment = Enum.TextXAlignment.Left
+    list.TextYAlignment = Enum.TextYAlignment.Top
+    local lines = 1
+    if not data then
+        list.Text = "Could not load: " .. tostring(err)
+    elseif not data.complete then
+        list.Text = "Waiting for fresh lists from all bots: " .. tostring(data.received) .. "/" .. tostring(data.expected)
+    else
+        local rows = {}
+        for _, server in ipairs(data.servers or {}) do
+            rows[#rows + 1] = tostring(server.name) .. " (" .. tostring(server.id) .. ")"
+        end
+        lines = math.max(1, #rows)
+        list.Text = #rows > 0 and table.concat(rows, "\n") or "No shared servers reported."
+    end
+    local height = math.max(180, lines * 40)
+    list.Size = UDim2.new(1, -8, 0, height)
+    list.Parent = scroll
+    scroll.CanvasSize = UDim2.new(0, 0, 0, height)
+end
+
 local function startCoordination()
     track(TeleportService.TeleportInitFailed:Connect(function(player, result, message)
         if teamEnv.WipCoordinationGeneration == coordinationGeneration and player == LocalPlayer then
@@ -562,7 +624,7 @@ local function buildTeamUI()
     gui.Parent = CoreGui
 
     local frame = Instance.new("Frame")
-    frame.Size = UDim2.new(0, 310, 0, 410)
+    frame.Size = UDim2.new(0, 310, 0, 440)
     frame.Position = UDim2.new(0, 8, 0.5, -150)
     frame.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
     frame.BackgroundTransparency = 0.15
@@ -692,6 +754,7 @@ local function buildTeamUI()
         end
     end)
     action(295, "Publish roster [O]", requestRosterPublish)
+    action(397, "Show shared private servers", function() task.spawn(showPrivateServers) end)
     local info = Instance.new("TextLabel")
     info.Size = UDim2.new(1, -10, 0, 65)
     info.Position = UDim2.new(0, 5, 0, 328)
@@ -2017,7 +2080,7 @@ stopWip = function()
     if hum and root then hum:MoveTo(root.Position) end
     if attackHeld and type(keyrelease) == "function" then pcall(keyrelease, CFG.attackKey) end
     local core = game:GetService("CoreGui")
-    for _, name in ipairs({"wipTeamUI", "wipStatus"}) do
+    for _, name in ipairs({"wipTeamUI", "wipStatus", "wipPrivateServers"}) do
         local gui = core:FindFirstChild(name)
         if gui then gui:Destroy() end
     end

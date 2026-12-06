@@ -8,12 +8,15 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 TOKEN = os.environ.get("WIP_TEAM_TOKEN", "")
 STATE_FILE = Path(__file__).with_name("team-roster.json")
 LOCK = threading.RLock()
 roster = {"leader": None, "members": {}}
 presence = {}
+private_lists = {}  # (place, user id) -> complete, temporary list; never contains auth cookies
+PRIVATE_LIST_TTL = 660
 
 
 def validate_roster(value):
@@ -62,6 +65,27 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.authorized():
             return self.reply(401, {"error": "unauthorized"})
+        parsed = urlsplit(self.path)
+        if parsed.path == "/private-servers":
+            params = parse_qs(parsed.query)
+            values = params.get("place", [])
+            if len(values) != 1 or not values[0].isdigit() or int(values[0]) <= 0:
+                return self.reply(400, {"error": "invalid place"})
+            place = int(values[0])
+            with LOCK:
+                now = time.monotonic()
+                members = roster["members"]
+                snapshots = {uid: private_lists.get((place, uid)) for uid in members}
+                missing = [uid for uid, data in snapshots.items() if not data or now - data["at"] > PRIVATE_LIST_TTL]
+                if not members or missing:
+                    return self.reply(200, {"complete": False, "received": len(members) - len(missing), "expected": len(members), "servers": []})
+                ids = None
+                for data in snapshots.values():
+                    current = set(data["servers"])
+                    ids = current if ids is None else ids & current
+                first = next(iter(snapshots.values()))["servers"]
+                servers = [{"id": server_id, "name": first[server_id]} for server_id in sorted(ids or (), key=int)]
+                return self.reply(200, {"complete": True, "received": len(members), "expected": len(members), "servers": servers})
         if self.path != "/state":
             return self.reply(404, {"error": "not found"})
         with LOCK:
@@ -79,7 +103,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(401, {"error": "unauthorized"})
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            if not 0 < length <= 16384:
+            limit = 131072 if self.path == "/private-servers" else 16384
+            if not 0 < length <= limit:
                 raise ValueError("invalid body length")
             data = json.loads(self.rfile.read(length))
             with LOCK:
@@ -90,6 +115,27 @@ class Handler(BaseHTTPRequestHandler):
                     tmp.replace(STATE_FILE)
                     roster = new
                     presence.clear()
+                    private_lists.clear()
+                elif self.path == "/private-servers/invalidate":
+                    uid = str(data.get("user_id", ""))
+                    place = data.get("place")
+                    if uid not in roster["members"] or type(place) is not int or place <= 0:
+                        raise ValueError("invalid account or place")
+                    private_lists.pop((place, uid), None)
+                elif self.path == "/private-servers":
+                    uid = str(data.get("user_id", ""))
+                    place, servers = data.get("place"), data.get("servers")
+                    if uid not in roster["members"] or type(place) is not int or place <= 0 or data.get("complete") is not True or not isinstance(servers, list) or len(servers) > 1000:
+                        raise ValueError("invalid or incomplete private-server list")
+                    clean = {}
+                    for server in servers:
+                        if not isinstance(server, dict) or set(server) != {"id", "name"}:
+                            raise ValueError("server must contain only id and name")
+                        sid, name = server["id"], server["name"]
+                        if not isinstance(sid, str) or not sid.isdigit() or len(sid) > 20 or int(sid) <= 0 or not isinstance(name, str) or len(name) > 100 or sid in clean:
+                            raise ValueError("invalid or duplicate private server")
+                        clean[sid] = name
+                    private_lists[(place, uid)] = {"at": time.monotonic(), "servers": clean}
                 elif self.path == "/heartbeat":
                     uid = str(data.get("user_id", ""))
                     place, job, ready = data.get("place"), data.get("job"), data.get("ready")

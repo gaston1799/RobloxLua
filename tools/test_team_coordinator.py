@@ -19,6 +19,7 @@ class TeamTest(unittest.TestCase):
         coordinator.TOKEN = "test-token-123456789"
         coordinator.roster = {"leader": None, "members": {}}
         coordinator.presence.clear()
+        coordinator.private_lists.clear()
         self.server = coordinator.ThreadingHTTPServer(("127.0.0.1", 0), coordinator.Handler)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
@@ -66,6 +67,33 @@ class TeamTest(unittest.TestCase):
         coordinator.presence['1']['at'] -= 21
         self.assertFalse(self.request('/state')[1]['all_ready'])
         self.assertNotIn('1', self.request('/state')[1]['presence'])
+
+    def test_private_server_intersection_requires_complete_fresh_roster(self):
+        self.assertEqual(self.request('/roster', {"leader": "1", "members": {"1": 0, "2": 1}})[0], 200)
+        def submit(uid, servers, complete=True, place=123):
+            return self.request('/private-servers', {"user_id": uid, "place": place, "complete": complete, "servers": servers})
+        def server(sid, name): return {"id": sid, "name": name}
+        self.assertEqual(submit('1', [server('10', 'shared')], False)[0], 400)
+        self.assertEqual(submit('3', [server('10', 'shared')])[0], 400)
+        self.assertEqual(submit('1', [{"id": "10", "name": "x", "accessCode": "never"}])[0], 400)
+        self.assertEqual(submit('1', [server('10', 'shared'), server('20', 'one')])[0], 200)
+        status = self.request('/private-servers?place=123')[1]
+        self.assertFalse(status['complete'])
+        self.assertEqual(status['servers'], [])
+        self.assertEqual(submit('2', [server('10', 'shared'), server('30', 'two')], place=999)[0], 200)
+        self.assertFalse(self.request('/private-servers?place=123')[1]['complete'])
+        self.assertEqual(submit('2', [server('10', 'shared'), server('30', 'two')])[0], 200)
+        status = self.request('/private-servers?place=123')[1]
+        self.assertTrue(status['complete'])
+        self.assertEqual(status['servers'], [server('10', 'shared')])
+        self.assertEqual(self.request('/private-servers/invalidate', {"user_id": "3", "place": 123})[0], 400)
+        self.assertEqual(self.request('/private-servers/invalidate', {"user_id": "2", "place": 123})[0], 200)
+        self.assertFalse(self.request('/private-servers?place=123')[1]['complete'])
+        self.assertEqual(submit('2', [server('10', 'shared')])[0], 200)
+        coordinator.private_lists[(123, '2')]['at'] -= coordinator.PRIVATE_LIST_TTL + 1
+        self.assertFalse(self.request('/private-servers?place=123')[1]['complete'])
+        self.assertEqual(submit('2', [server('10', 'shared'), server('10', 'dup')])[0], 400)
+        self.assertEqual(self.request('/private-servers?place=123', auth=False)[0], 401)
 
 
 if __name__ == '__main__':
