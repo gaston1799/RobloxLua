@@ -1,12 +1,12 @@
 {
   "userId": 1694151241,
   "displayName": "Salvador",
-  "status": "in-game",
-  "placeId": 5712833750,
-  "jobId": "6e4d8f95-2400-48a6-a44a-7704f0cad97d",
-  "join": "roblox://placeId=5712833750&gameInstanceId=6e4d8f95-2400-48a6-a44a-7704f0cad97d",
+  "status": "online",
+  "placeId": null,
+  "jobId": null,
+  "join": null,
   "follow": "roblox://followUserId=1694151241",
-  "web": "https://www.roblox.com/games/start?placeId=5712833750&gameInstanceId=6e4d8f95-2400-48a6-a44a-7704f0cad97d",
-  "location": "Animal Simulator [🦖 DUNGEONS & DINOS]",
-  "updatedAt": 1796528036723
+  "web": null,
+  "location": "Website",
+  "updatedAt": 1796528067461
 }
