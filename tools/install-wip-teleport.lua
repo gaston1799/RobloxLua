@@ -1723,7 +1723,7 @@ local function dungeonPadOffset(count, rank, width, depth, seed)
 end
 -- END DUNGEON PAD OFFSET
 
-local function dungeonPadTarget(pad)
+local function dungeonRosterRank()
     local roster = {}
     for id, index in pairs(team) do roster[#roster + 1] = { id = id, index = index } end
     table.sort(roster, function(a, b)
@@ -1732,11 +1732,33 @@ local function dungeonPadTarget(pad)
     end)
     local rank
     for i, member in ipairs(roster) do if member.id == LocalPlayer.UserId then rank = i; break end end
+    return #roster, rank
+end
+
+local function dungeonPadTarget(pad)
+    local count, rank = dungeonRosterRank()
     if not rank then return nil end
     local seed = LocalPlayer.UserId % 2147483647
     for i = 1, #game.JobId do seed = (seed * 31 + string.byte(game.JobId, i)) % 2147483647 end
-    local x, z = dungeonPadOffset(#roster, rank, pad.Size.X, pad.Size.Z, seed)
+    local x, z = dungeonPadOffset(count, rank, pad.Size.X, pad.Size.Z, seed)
     return pad.CFrame:PointToWorldSpace(Vector3.new(x, 0, z))
+end
+
+-- Waiting slots are distributed around the pad instead of sharing an approach point.
+local function dungeonStageOffset(count, rank, radius, seed)
+    local base = Random.new(seed):NextNumber(0, math.pi * 2)
+    local angle = base + (rank - 1) * math.pi * 2 / count
+    return math.cos(angle) * radius, math.sin(angle) * radius
+end
+-- END DUNGEON STAGE OFFSET
+
+local function dungeonStageTarget(pad, radius)
+    local count, rank = dungeonRosterRank()
+    if not rank then return nil end
+    local seed = 1
+    for i = 1, #game.JobId do seed = (seed * 31 + string.byte(game.JobId, i)) % 2147483647 end
+    local x, z = dungeonStageOffset(count, rank, radius + 4, seed)
+    return Vector3.new(pad.Position.X + x, pad.Position.Y, pad.Position.Z + z)
 end
 
 local function moveToDungeonPad(root, humanoid, pad, dt)
@@ -1773,17 +1795,20 @@ local function moveToDungeonPad(root, humanoid, pad, dt)
         if Vector3.new(offset.X, 0, offset.Z).Magnitude > stagingRadius then allNearby = false; break end
     end
 
-    local delta = root.Position - center
-    local horizontal = Vector3.new(delta.X, 0, delta.Z)
     local target = center
     if not allNearby then
         coordination.dungeonStatus = "Gathering team at dungeon pad"
-        if horizontal.Magnitude <= stagingRadius then
+        target = dungeonStageTarget(pad, radius)
+        if not target then
+            coordination.dungeonStatus = "Waiting for local roster index"
             pauseMovement(humanoid, root)
             return
         end
-        local outward = horizontal.Magnitude > 0.01 and horizontal.Unit or Vector3.new(1, 0, 0)
-        target = center + outward * (radius + 4)
+        local remaining = target - root.Position
+        if Vector3.new(remaining.X, 0, remaining.Z).Magnitude <= 1 then
+            pauseMovement(humanoid, root)
+            return
+        end
     else
         target = dungeonPadTarget(pad)
         if not target then

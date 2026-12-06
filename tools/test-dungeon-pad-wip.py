@@ -7,6 +7,9 @@ source = Path(__file__).resolve().parent.parent.joinpath("wip.lua").read_text(en
 start = source.index("local function dungeonPadOffset(")
 end = source.index("-- END DUNGEON PAD OFFSET", start)
 logic = source[start:end]
+stage_start = source.index("local function dungeonStageOffset(")
+stage_end = source.index("-- END DUNGEON STAGE OFFSET", stage_start)
+stage_logic = source[stage_start:stage_end]
 prelude = r'''
 local Random = {}
 function Random.new(seed)
@@ -36,8 +39,20 @@ for rank = 1, 3 do
     table.insert(positions, {x,z})
 end
 print("WIP pad offsets passed stability, bounds, and spacing checks")
+local stagePositions = {}
+for rank = 1, 3 do
+    local x, z = dungeonStageOffset(3, rank, 10, 1234)
+    local x2, z2 = dungeonStageOffset(3, rank, 10, 1234)
+    assert(x == x2 and z == z2, "waiting slots must remain stable")
+    assert(math.abs(math.sqrt(x*x + z*z) - 10) < 0.0001, "waiting slots must remain on staging ring")
+    for _, p in ipairs(stagePositions) do
+        assert((x-p[1])^2 + (z-p[2])^2 > 100, "three waiting slots should be separate")
+    end
+    table.insert(stagePositions, {x,z})
+end
+print("WIP waiting positions passed stability and spacing checks")
 '''
 with tempfile.TemporaryDirectory() as directory:
     test = Path(directory) / "pad-test.luau"
-    test.write_text(prelude + logic + checks, encoding="utf-8")
+    test.write_text(prelude + logic + stage_logic + checks, encoding="utf-8")
     subprocess.run(["luau", str(test)], check=True)
