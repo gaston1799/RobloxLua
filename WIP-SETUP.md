@@ -1,6 +1,6 @@
 # WIP dungeon team
 
-Run `wip-loader.lua` on each account to install and start the WIP script. The loader downloads the teleport installer from this branch. The executor needs HTTP requests, `readfile`, `writefile`, and `queue_on_teleport` for coordination and teleport persistence.
+Run `loadstring(game:HttpGet("https://cdn.jsdelivr.net/gh/gaston1799/RobloxLua@wip/cdn.lua"))()` on each account to install and start the WIP script. The CDN loader resolves the latest branch commit through GitHub and downloads that exact installer through jsDelivr. The executor needs HTTP requests, `readfile`, `writefile`, and `queue_on_teleport` for coordination and teleport persistence.
 
 On the coordinator PC, run `powershell -ExecutionPolicy Bypass -File tools/start-team-coordinator.ps1 -BindAddress <LAN-IP>`. Share the resulting URL and the locally generated `tools/team-key.txt` with your own devices. The key is stored as plaintext on each client and sent over your LAN via HTTP. Keep it private and use a trusted network. The coordinator PC can be different from the lead account's PC.
 
