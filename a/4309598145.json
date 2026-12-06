@@ -1,12 +1,12 @@
 {
   "userId": 4309598145,
   "displayName": "PARADOXALONE",
-  "status": "online",
-  "placeId": null,
-  "jobId": null,
-  "join": null,
+  "status": "in-game",
+  "placeId": 113882854711551,
+  "jobId": "5a78e285-2ebd-4753-8058-2b009ab9232e",
+  "join": "roblox://placeId=113882854711551&gameInstanceId=5a78e285-2ebd-4753-8058-2b009ab9232e",
   "follow": "roblox://followUserId=4309598145",
-  "web": null,
-  "location": "Website",
-  "updatedAt": 1796526860830
+  "web": "https://www.roblox.com/games/start?placeId=113882854711551&gameInstanceId=5a78e285-2ebd-4753-8058-2b009ab9232e",
+  "location": "MMV",
+  "updatedAt": 1796526920715
 }
