@@ -1706,6 +1706,38 @@ local function jumpWhileWaitingAtPad(root, humanoid, pad)
     end
 end
 
+-- Give each roster index a different cell, with a stable per-account jitter.
+local function dungeonPadOffset(count, rank, width, depth, seed)
+    local insetX = math.min(1.5, width * 0.2)
+    local insetZ = math.min(1.5, depth * 0.2)
+    local usableX, usableZ = math.max(0, width - insetX * 2), math.max(0, depth - insetZ * 2)
+    local aspect = math.max(0.1, usableX) / math.max(0.1, usableZ)
+    local columns = math.clamp(math.ceil(math.sqrt(count * aspect)), 1, count)
+    local rows = math.ceil(count / columns)
+    local col, row = (rank - 1) % columns, math.floor((rank - 1) / columns)
+    local rng = Random.new(seed)
+    local x = ((col + 0.5 + rng:NextNumber(-0.15, 0.15)) / columns - 0.5) * usableX
+    local z = ((row + 0.5 + rng:NextNumber(-0.15, 0.15)) / rows - 0.5) * usableZ
+    return x, z
+end
+-- END DUNGEON PAD OFFSET
+
+local function dungeonPadTarget(pad)
+    local roster = {}
+    for id, index in pairs(team) do roster[#roster + 1] = { id = id, index = index } end
+    table.sort(roster, function(a, b)
+        if a.index ~= b.index then return a.index < b.index end
+        return a.id < b.id
+    end)
+    local rank
+    for i, member in ipairs(roster) do if member.id == LocalPlayer.UserId then rank = i; break end end
+    if not rank then return nil end
+    local seed = LocalPlayer.UserId % 2147483647
+    for i = 1, #game.JobId do seed = (seed * 31 + string.byte(game.JobId, i)) % 2147483647 end
+    local x, z = dungeonPadOffset(#roster, rank, pad.Size.X, pad.Size.Z, seed)
+    return pad.CFrame:PointToWorldSpace(Vector3.new(x, 0, z))
+end
+
 local function moveToDungeonPad(root, humanoid, pad, dt)
     hideArrow()
     currentGoal = nil
@@ -1752,7 +1784,18 @@ local function moveToDungeonPad(root, humanoid, pad, dt)
         local outward = horizontal.Magnitude > 0.01 and horizontal.Unit or Vector3.new(1, 0, 0)
         target = center + outward * (radius + 4)
     else
-        coordination.dungeonStatus = "Team ready: standing on dungeon pad"
+        target = dungeonPadTarget(pad)
+        if not target then
+            coordination.dungeonStatus = "Waiting for local roster index"
+            pauseMovement(humanoid, root)
+            return
+        end
+        coordination.dungeonStatus = "Team ready: spreading out on dungeon pad"
+        local remaining = target - root.Position
+        if Vector3.new(remaining.X, 0, remaining.Z).Magnitude <= 1 then
+            pauseMovement(humanoid, root)
+            return
+        end
     end
     movementPaused = false
     controlAccum = controlAccum + dt
