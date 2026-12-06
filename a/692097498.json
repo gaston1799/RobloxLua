@@ -1,12 +1,12 @@
 {
   "userId": 692097498,
   "displayName": "DA_Zama",
-  "status": "online",
-  "placeId": null,
-  "jobId": null,
-  "join": null,
+  "status": "in-game",
+  "placeId": 142823291,
+  "jobId": "69ab1da3-bb86-4e0c-b6bf-3f2a8eee61af",
+  "join": "roblox://placeId=142823291&gameInstanceId=69ab1da3-bb86-4e0c-b6bf-3f2a8eee61af",
   "follow": "roblox://followUserId=692097498",
-  "web": null,
-  "location": "Website",
-  "updatedAt": 1796518271692
+  "web": "https://www.roblox.com/games/start?placeId=142823291&gameInstanceId=69ab1da3-bb86-4e0c-b6bf-3f2a8eee61af",
+  "location": "Murder Mystery 2",
+  "updatedAt": 1796518451717
 }
