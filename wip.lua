@@ -353,6 +353,27 @@ local function requestRosterPublish()
     end)
 end
 
+local joinRosterButton
+local joiningRoster = false
+local function requestRosterJoin()
+    if joiningRoster then return end
+    joiningRoster = true
+    if joinRosterButton then joinRosterButton.Text = "Adding account..." end
+    task.spawn(function()
+        local ok, response, err = pcall(teamRequest, "POST", "/roster/join", { user_id = tostring(LocalPlayer.UserId) })
+        if ok and response and type(response.index) == "number" then
+            team[LocalPlayer.UserId] = response.index
+            if not teamLeader then teamLeader = tonumber(response.leader) end
+            coordination.publishStatus = "Account in roster, index " .. tostring(response.index)
+        else
+            coordination.publishStatus = "Add failed: " .. tostring(ok and err or response)
+        end
+        if joinRosterButton and joinRosterButton.Parent then joinRosterButton.Text = coordination.publishStatus end
+        print("[WIP team] " .. coordination.publishStatus)
+        joiningRoster = false
+    end)
+end
+
 local function showPrivateServers()
     local data, err = teamRequest("GET", "/private-servers?place=5712833750")
     if lifecycleEnv.WipStop ~= stopWip then return end
@@ -624,7 +645,7 @@ local function buildTeamUI()
     gui.Parent = CoreGui
 
     local frame = Instance.new("Frame")
-    frame.Size = UDim2.new(0, 310, 0, 440)
+    frame.Size = UDim2.new(0, 310, 0, 470)
     frame.Position = UDim2.new(0, 8, 0.5, -150)
     frame.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
     frame.BackgroundTransparency = 0.15
@@ -742,6 +763,7 @@ local function buildTeamUI()
         btn.BackgroundColor3 = Color3.fromRGB(0, 100, 150)
         btn.Parent = frame
         btn.MouseButton1Click:Connect(callback)
+        return btn
     end
     action(263, "Save connection", function()
         coordination.url = address.Text:gsub("%s+", "")
@@ -755,6 +777,7 @@ local function buildTeamUI()
     end)
     action(295, "Publish roster [O]", requestRosterPublish)
     action(397, "Show shared private servers", function() task.spawn(showPrivateServers) end)
+    joinRosterButton = action(429, "Add this account [N]", requestRosterJoin)
     local info = Instance.new("TextLabel")
     info.Size = UDim2.new(1, -10, 0, 65)
     info.Position = UDim2.new(0, 5, 0, 328)
@@ -1492,6 +1515,10 @@ local function initControls()
         end
         if input.KeyCode == Enum.KeyCode.O then
             requestRosterPublish()
+            return
+        end
+        if input.KeyCode == Enum.KeyCode.N then
+            requestRosterJoin()
             return
         end
         if input.KeyCode == Enum.KeyCode.I then

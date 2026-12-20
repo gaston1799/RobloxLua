@@ -1,4 +1,5 @@
 import importlib.util
+from concurrent.futures import ThreadPoolExecutor
 import json
 import tempfile
 import threading
@@ -94,6 +95,35 @@ class TeamTest(unittest.TestCase):
         self.assertFalse(self.request('/private-servers?place=123')[1]['complete'])
         self.assertEqual(submit('2', [server('10', 'shared'), server('10', 'dup')])[0], 400)
         self.assertEqual(self.request('/private-servers?place=123', auth=False)[0], 401)
+
+    def test_join_adds_free_index_preserving_leader_and_is_idempotent(self):
+        self.assertEqual(self.request('/roster', {"leader": "1", "members": {"1": 0, "2": 2}})[0], 200)
+        self.assertEqual(self.request('/roster/join', {"user_id": "3"})[0], 200)
+        saved = self.request('/state')[1]['roster']
+        self.assertEqual(saved, {"leader": "1", "members": {"1": 0, "2": 2, "3": 1}})
+        self.assertEqual(self.request('/roster/join', {"user_id": "3"})[0], 200)
+        self.assertEqual(self.request('/state')[1]['roster'], saved)
+        self.assertEqual(self.request('/roster/join', {"user_id": "bad"})[0], 400)
+        self.assertEqual(self.request('/roster/join', {"user_id": "4"}, auth=False)[0], 401)
+        self.assertEqual(self.request('/state')[1]['roster'], saved)
+
+    def test_join_initial_roster_and_full_roster(self):
+        self.assertEqual(self.request('/roster/join', {"user_id": "9"})[0], 200)
+        self.assertEqual(self.request('/state')[1]['roster'], {"leader": "9", "members": {"9": 0}})
+        full = {str(i + 1): i for i in range(30)}
+        self.assertEqual(self.request('/roster', {"leader": "1", "members": full})[0], 200)
+        self.assertEqual(self.request('/roster/join', {"user_id": "31"})[0], 400)
+        self.assertEqual(self.request('/state')[1]['roster']['members'], full)
+
+    def test_simultaneous_joins_receive_distinct_indices(self):
+        self.assertEqual(self.request('/roster', {"leader": "1", "members": {"1": 0}})[0], 200)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(self.request, '/roster/join', {"user_id": uid}) for uid in ('2', '3')]
+            self.assertTrue(all(f.result()[0] == 200 for f in futures))
+        saved = self.request('/state')[1]['roster']
+        self.assertEqual(saved['leader'], '1')
+        self.assertEqual(set(saved['members'].values()), {0, 1, 2})
+        self.assertEqual(json.loads(coordinator.STATE_FILE.read_text(encoding='utf-8')), saved)
 
 
 if __name__ == '__main__':

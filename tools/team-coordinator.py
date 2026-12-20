@@ -116,6 +116,24 @@ class Handler(BaseHTTPRequestHandler):
                     roster = new
                     presence.clear()
                     private_lists.clear()
+                elif self.path == "/roster/join":
+                    uid = data.get("user_id")
+                    if not isinstance(uid, str) or not uid.isdigit() or int(uid) <= 0:
+                        raise ValueError("invalid user ID")
+                    already = uid in roster["members"]
+                    if uid not in roster["members"]:
+                        used = set(roster["members"].values())
+                        index = next((i for i in range(30) if i not in used), None)
+                        if index is None:
+                            raise ValueError("roster is full")
+                        new = {"leader": roster["leader"] or uid, "members": {**roster["members"], uid: index}}
+                        new = validate_roster(new)
+                        tmp = STATE_FILE.with_suffix(".tmp")
+                        tmp.write_text(json.dumps(new), encoding="utf-8")
+                        tmp.replace(STATE_FILE)
+                        roster = new
+                        private_lists.clear()
+                    return self.reply(200, {"ok": True, "index": roster["members"][uid], "leader": roster["leader"], "already": already})
                 elif self.path == "/private-servers/invalidate":
                     uid = str(data.get("user_id", ""))
                     place = data.get("place")
