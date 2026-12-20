@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 
 TOKEN = os.environ.get("WIP_TEAM_TOKEN", "")
 STATE_FILE = Path(__file__).with_name("team-roster.json")
+EXTENSION_ZIP = Path(__file__).with_name("private-server-sync.zip")
 LOCK = threading.RLock()
 roster = {"leader": None, "members": {}}
 presence = {}
@@ -63,6 +64,19 @@ class Handler(BaseHTTPRequestHandler):
         return hmac.compare_digest(self.headers.get("Authorization", ""), "Bearer " + TOKEN)
 
     def do_GET(self):
+        if self.path == "/downloads/private-server-sync.zip":
+            try:
+                data = EXTENSION_ZIP.read_bytes()
+            except OSError:
+                return self.reply(404, {"error": "extension archive unavailable"})
+            self.send_response(200)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Disposition", 'attachment; filename="private-server-sync.zip"')
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if not self.authorized():
             return self.reply(401, {"error": "unauthorized"})
         parsed = urlsplit(self.path)

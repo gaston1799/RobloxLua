@@ -17,6 +17,8 @@ class TeamTest(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         coordinator.STATE_FILE = Path(self.directory.name) / "roster.json"
+        coordinator.EXTENSION_ZIP = Path(self.directory.name) / "private-server-sync.zip"
+        coordinator.EXTENSION_ZIP.write_bytes(b"PK\x03\x04test archive")
         coordinator.TOKEN = "test-token-123456789"
         coordinator.roster = {"leader": None, "members": {}}
         coordinator.presence.clear()
@@ -147,6 +149,16 @@ class TeamTest(unittest.TestCase):
         self.assertEqual(saved['leader'], '1')
         self.assertEqual(set(saved['members'].values()), {0, 1, 2})
         self.assertEqual(json.loads(coordinator.STATE_FILE.read_text(encoding='utf-8')), saved)
+
+    def test_only_extension_download_is_public(self):
+        with urllib.request.urlopen(self.url + '/downloads/private-server-sync.zip', timeout=2) as response:
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.headers['Content-Type'], 'application/zip')
+            self.assertEqual(response.read(), b'PK\x03\x04test archive')
+        self.assertEqual(self.request('/state', auth=False)[0], 401)
+        self.assertEqual(self.request('/downloads/../team-key.txt', auth=False)[0], 401)
+        coordinator.EXTENSION_ZIP.unlink()
+        self.assertEqual(self.request('/downloads/private-server-sync.zip', auth=False)[0], 404)
 
 
 if __name__ == '__main__':
