@@ -86,7 +86,8 @@ class TeamTest(unittest.TestCase):
         self.assertEqual(submit('2', [server('10', 'shared'), server('30', 'two')])[0], 200)
         status = self.request('/private-servers?place=123')[1]
         self.assertTrue(status['complete'])
-        self.assertEqual(status['servers'], [server('10', 'shared')])
+        self.assertEqual(status['servers'], [{"id": "10", "name": "shared", "owner_id": None, "team_owned": False, "owner_conflict": False}])
+        self.assertIsNone(status['preferred_id'])
         self.assertEqual(self.request('/private-servers/invalidate', {"user_id": "3", "place": 123})[0], 400)
         self.assertEqual(self.request('/private-servers/invalidate', {"user_id": "2", "place": 123})[0], 200)
         self.assertFalse(self.request('/private-servers?place=123')[1]['complete'])
@@ -95,6 +96,28 @@ class TeamTest(unittest.TestCase):
         self.assertFalse(self.request('/private-servers?place=123')[1]['complete'])
         self.assertEqual(submit('2', [server('10', 'shared'), server('10', 'dup')])[0], 400)
         self.assertEqual(self.request('/private-servers?place=123', auth=False)[0], 401)
+
+    def test_private_server_preference_uses_owner_ids_and_rejects_conflicts(self):
+        self.assertEqual(self.request('/roster', {"leader": "1", "members": {"1": 0, "2": 1}})[0], 200)
+        def submit(uid, servers):
+            return self.request('/private-servers', {"user_id": uid, "place": 123, "complete": True, "servers": servers})
+        self.assertEqual(submit('1', [
+            {"id": "10", "name": "other", "owner_id": "9"},
+            {"id": "20", "name": "team", "owner_id": "2"},
+            {"id": "30", "name": "conflict", "owner_id": "1"},
+        ])[0], 200)
+        self.assertEqual(submit('2', [
+            {"id": "10", "name": "other"},
+            {"id": "20", "name": "team"},
+            {"id": "30", "name": "conflict", "owner_id": "9"},
+        ])[0], 200)
+        result = self.request('/private-servers?place=123')[1]
+        self.assertEqual(result['preferred_id'], '20')
+        self.assertEqual([row['id'] for row in result['servers']], ['20', '10', '30'])
+        self.assertTrue(result['servers'][0]['team_owned'])
+        self.assertTrue(result['servers'][2]['owner_conflict'])
+        self.assertIsNone(result['servers'][2]['owner_id'])
+        self.assertEqual(submit('1', [{"id": "10", "name": "x", "owner_id": "abc"}])[0], 400)
 
     def test_join_adds_free_index_preserving_leader_and_is_idempotent(self):
         self.assertEqual(self.request('/roster', {"leader": "1", "members": {"1": 0, "2": 2}})[0], 200)

@@ -84,8 +84,14 @@ class Handler(BaseHTTPRequestHandler):
                     current = set(data["servers"])
                     ids = current if ids is None else ids & current
                 first = next(iter(snapshots.values()))["servers"]
-                servers = [{"id": server_id, "name": first[server_id]} for server_id in sorted(ids or (), key=int)]
-                return self.reply(200, {"complete": True, "received": len(members), "expected": len(members), "servers": servers})
+                servers = []
+                for server_id in ids or ():
+                    owners = {data["servers"][server_id]["owner_id"] for data in snapshots.values() if data["servers"][server_id]["owner_id"] is not None}
+                    owner = next(iter(owners)) if len(owners) == 1 else None
+                    servers.append({"id": server_id, "name": first[server_id]["name"], "owner_id": owner, "team_owned": owner in members if owner else False, "owner_conflict": len(owners) > 1})
+                servers.sort(key=lambda server: (not server["team_owned"], int(server["id"])))
+                preferred = next((server["id"] for server in servers if server["team_owned"]), None)
+                return self.reply(200, {"complete": True, "received": len(members), "expected": len(members), "preferred_id": preferred, "servers": servers})
         if self.path != "/state":
             return self.reply(404, {"error": "not found"})
         with LOCK:
@@ -147,12 +153,15 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError("invalid or incomplete private-server list")
                     clean = {}
                     for server in servers:
-                        if not isinstance(server, dict) or set(server) != {"id", "name"}:
-                            raise ValueError("server must contain only id and name")
+                        if not isinstance(server, dict) or not {"id", "name"} <= set(server) or set(server) - {"id", "name", "owner_id"}:
+                            raise ValueError("server must contain only id, name and optional owner_id")
                         sid, name = server["id"], server["name"]
                         if not isinstance(sid, str) or not sid.isdigit() or len(sid) > 20 or int(sid) <= 0 or not isinstance(name, str) or len(name) > 100 or sid in clean:
                             raise ValueError("invalid or duplicate private server")
-                        clean[sid] = name
+                        owner = server.get("owner_id")
+                        if owner is not None and (not isinstance(owner, str) or not owner.isdigit() or len(owner) > 20 or int(owner) <= 0):
+                            raise ValueError("invalid owner ID")
+                        clean[sid] = {"name": name, "owner_id": owner}
                     private_lists[(place, uid)] = {"at": time.monotonic(), "servers": clean}
                 elif self.path == "/heartbeat":
                     uid = str(data.get("user_id", ""))

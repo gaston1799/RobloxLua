@@ -425,7 +425,8 @@ local function showPrivateServers()
     else
         local rows = {}
         for _, server in ipairs(data.servers or {}) do
-            rows[#rows + 1] = tostring(server.name) .. " (" .. tostring(server.id) .. ")"
+            local prefix = server.id == data.preferred_id and "[Preferred] " or (server.team_owned and "[Team-owned] " or "")
+            rows[#rows + 1] = prefix .. tostring(server.name) .. " (" .. tostring(server.id) .. ")"
         end
         lines = math.max(1, #rows)
         list.Text = #rows > 0 and table.concat(rows, "\n") or "No shared servers reported."

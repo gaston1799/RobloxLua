@@ -58,7 +58,14 @@ async function sync() {
         }
         const id = String(value);
         const name = typeof row.name === "string" ? row.name.slice(0, 100) : `Private server ${id}`;
-        servers.set(id, { id, name });
+        const entry = { id, name };
+        const owner = row.owner;
+        const ownerValue = owner && typeof owner === "object" && (!owner.type || String(owner.type).toLowerCase() === "user") ? owner.id : null;
+        if ((typeof ownerValue === "string" || (typeof ownerValue === "number" && Number.isSafeInteger(ownerValue)))
+            && /^\d{1,20}$/.test(String(ownerValue)) && !/^0+$/.test(String(ownerValue))) {
+          entry.owner_id = String(ownerValue);
+        }
+        servers.set(id, entry);
         if (servers.size > 1000) throw new Error("Private-server list exceeds the supported limit.");
       }
       const next = result.nextPageCursor;
@@ -68,7 +75,7 @@ async function sync() {
       cursor = next;
     }
     if (!complete) throw new Error("Private-server list is incomplete; no list was submitted.");
-    // Only stable server IDs and display names are sent to the LAN. Never send
+    // Only stable server IDs, display names and owner IDs are sent to the LAN. Never send
     // the Roblox response itself: it may contain access codes or other data.
     await getJson(`${COORDINATOR}/private-servers`, lanOptions(token, {
       user_id: userId, place: PLACE, complete: true, servers: [...servers.values()],

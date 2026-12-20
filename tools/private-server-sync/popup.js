@@ -17,7 +17,8 @@ function render(result) {
   status.textContent = `Account ${result.account} synced at ${when}. Shared servers: ${common.servers.length}.`;
   for (const server of common.servers) {
     const item = document.createElement("li");
-    item.textContent = `${server.name} (${server.id})`;
+    const label = server.id === common.preferred_id ? "Preferred — " : server.team_owned ? "Team-owned — " : "";
+    item.textContent = `${label}${server.name} (${server.id})`;
     list.appendChild(item);
   }
 }

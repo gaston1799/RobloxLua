@@ -29,8 +29,8 @@ function setup(scenario = "ok") {
       assert.equal(options.credentials, "include");
       if (scenario === "unknown-schema") body = { data: [{ id: "not-numeric", accessCode: "never-send" }], nextPageCursor: null };
       else if (scenario === "missing-cursor") body = { data: [{ vipServerId: 42, name: "A" }] };
-      else if (!u.searchParams.has("cursor")) body = { data: [{ vipServerId: 42, name: "A", accessCode: "never-send" }], nextPageCursor: "next" };
-      else body = { data: [{ vipServerId: 43, name: "B", accessCode: "never-send" }], nextPageCursor: null };
+      else if (!u.searchParams.has("cursor")) body = { data: [{ vipServerId: 42, name: "A", owner: { id: 1, name: "owner" }, accessCode: "never-send" }], nextPageCursor: "next" };
+      else body = { data: [{ vipServerId: 43, name: "B", owner: { id: 2, type: "Group" }, accessCode: "never-send" }], nextPageCursor: null };
     } else {
       assert.equal(options.credentials, "omit");
       assert.equal(options.headers.Authorization, "Bearer local-team-key");
@@ -53,7 +53,7 @@ test("paginates and sends only account, numeric server IDs and names", async () 
   const posted = x.calls.find(c => c.url.endsWith("/private-servers") && c.options.method === "POST");
   assert.deepEqual(JSON.parse(posted.options.body), {
     user_id: "1", place: 5712833750, complete: true,
-    servers: [{ id: "42", name: "A" }, { id: "43", name: "B" }],
+    servers: [{ id: "42", name: "A", owner_id: "1" }, { id: "43", name: "B" }],
   });
   assert.ok(!posted.options.body.includes("never-send"));
 });
