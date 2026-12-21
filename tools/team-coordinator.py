@@ -6,6 +6,7 @@ import math
 import os
 import threading
 import time
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -102,9 +103,13 @@ class Handler(BaseHTTPRequestHandler):
                 for server_id in ids or ():
                     owners = {data["servers"][server_id]["owner_id"] for data in snapshots.values() if data["servers"][server_id]["owner_id"] is not None}
                     owner = next(iter(owners)) if len(owners) == 1 else None
-                    servers.append({"id": server_id, "name": first[server_id]["name"], "owner_id": owner, "team_owned": owner in members if owner else False, "owner_conflict": len(owners) > 1})
-                servers.sort(key=lambda server: (not server["team_owned"], int(server["id"])))
-                preferred = next((server["id"] for server in servers if server["team_owned"]), None)
+                    jobs = {data["servers"][server_id]["job_id"] for data in snapshots.values() if data["servers"][server_id]["job_id"] is not None}
+                    job = next(iter(jobs)) if len(jobs) == 1 else None
+                    servers.append({"id": server_id, "name": first[server_id]["name"], "owner_id": owner, "team_owned": owner in members if owner else False, "owner_conflict": len(owners) > 1, "job_id": job, "job_conflict": len(jobs) > 1})
+                # Prefer a running shared server, then a team-owned one. A non-bot
+                # keeper may be the only player holding the instance open.
+                servers.sort(key=lambda server: (not bool(server["job_id"]), not server["team_owned"], int(server["id"])))
+                preferred = servers[0]["id"] if servers else None
                 return self.reply(200, {"complete": True, "received": len(members), "expected": len(members), "preferred_id": preferred, "servers": servers})
         if self.path != "/state":
             return self.reply(404, {"error": "not found"})
@@ -115,7 +120,8 @@ class Handler(BaseHTTPRequestHandler):
             ready = bool(leader and leader["ready"] and roster["members"] and all(
                 uid in live and live[uid]["ready"] and live[uid]["place"] == leader["place"]
                 and live[uid]["job"] == leader["job"] for uid in roster["members"]))
-            self.reply(200, {"roster": roster, "leader_location": leader, "presence": live, "all_ready": ready})
+            all_present = bool(leader and leader["ready"] and roster["members"] and all(uid in live and live[uid]["ready"] for uid in roster["members"]))
+            self.reply(200, {"roster": roster, "leader_location": leader, "presence": live, "all_ready": ready, "all_present": all_present})
 
     def do_POST(self):
         global roster
@@ -167,15 +173,26 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError("invalid or incomplete private-server list")
                     clean = {}
                     for server in servers:
-                        if not isinstance(server, dict) or not {"id", "name"} <= set(server) or set(server) - {"id", "name", "owner_id"}:
-                            raise ValueError("server must contain only id, name and optional owner_id")
+                        if not isinstance(server, dict) or not {"id", "name"} <= set(server) or set(server) - {"id", "name", "owner_id", "job_id"}:
+                            raise ValueError("server must contain only id, name and optional owner_id and job_id")
                         sid, name = server["id"], server["name"]
                         if not isinstance(sid, str) or not sid.isdigit() or len(sid) > 20 or int(sid) <= 0 or not isinstance(name, str) or len(name) > 100 or sid in clean:
                             raise ValueError("invalid or duplicate private server")
                         owner = server.get("owner_id")
                         if owner is not None and (not isinstance(owner, str) or not owner.isdigit() or len(owner) > 20 or int(owner) <= 0):
                             raise ValueError("invalid owner ID")
-                        clean[sid] = {"name": name, "owner_id": owner}
+                        job = server.get("job_id")
+                        if job is not None:
+                            if not isinstance(job, str):
+                                raise ValueError("invalid instance ID")
+                            try:
+                                parsed_job = uuid.UUID(job)
+                            except (ValueError, AttributeError):
+                                raise ValueError("invalid instance ID")
+                            if parsed_job.int == 0 or str(parsed_job) != job.lower():
+                                raise ValueError("invalid instance ID")
+                            job = str(parsed_job)
+                        clean[sid] = {"name": name, "owner_id": owner, "job_id": job}
                     private_lists[(place, uid)] = {"at": time.monotonic(), "servers": clean}
                 elif self.path == "/heartbeat":
                     uid = str(data.get("user_id", ""))
@@ -186,6 +203,10 @@ class Handler(BaseHTTPRequestHandler):
                     if debug is not None:
                         if not isinstance(debug, dict) or type(debug.get("bot")) is not bool or type(debug.get("follow")) is not bool or not isinstance(debug.get("phase"), str) or len(debug["phase"]) > 100:
                             raise ValueError("invalid debug status")
+                        if any(key in debug and type(debug[key]) is not bool for key in ("allowPublic", "privateTest")):
+                            raise ValueError("invalid debug toggle")
+                        if "launchPrivate" in debug and (not isinstance(debug["launchPrivate"], str) or not debug["launchPrivate"].isdigit() or len(debug["launchPrivate"]) > 20 or int(debug["launchPrivate"]) <= 0):
+                            raise ValueError("invalid private launch request")
                     observations = data.get("observations")
                     if observations is not None:
                         if not isinstance(observations, dict) or len(observations) > len(roster["members"]):

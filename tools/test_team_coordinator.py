@@ -55,8 +55,10 @@ class TeamTest(unittest.TestCase):
         self.assertFalse(self.request('/state')[1]['all_ready'])
         self.assertEqual(beat('2', 'b'), 200)
         self.assertFalse(self.request('/state')[1]['all_ready'])
+        self.assertTrue(self.request('/state')[1]['all_present'])
         self.assertEqual(beat('2', 'a', False), 200)
         self.assertFalse(self.request('/state')[1]['all_ready'])
+        self.assertFalse(self.request('/state')[1]['all_present'])
         self.assertEqual(beat('2', 'a'), 200)
         self.assertTrue(self.request('/state')[1]['all_ready'])
         self.assertEqual(set(self.request('/state')[1]['presence']), {'1', '2'})
@@ -69,6 +71,7 @@ class TeamTest(unittest.TestCase):
         self.assertGreaterEqual(self.request('/state')[1]['presence']['1']['age'], 0)
         coordinator.presence['1']['at'] -= 21
         self.assertFalse(self.request('/state')[1]['all_ready'])
+        self.assertFalse(self.request('/state')[1]['all_present'])
         self.assertNotIn('1', self.request('/state')[1]['presence'])
 
     def test_private_server_intersection_requires_complete_fresh_roster(self):
@@ -88,8 +91,8 @@ class TeamTest(unittest.TestCase):
         self.assertEqual(submit('2', [server('10', 'shared'), server('30', 'two')])[0], 200)
         status = self.request('/private-servers?place=123')[1]
         self.assertTrue(status['complete'])
-        self.assertEqual(status['servers'], [{"id": "10", "name": "shared", "owner_id": None, "team_owned": False, "owner_conflict": False}])
-        self.assertIsNone(status['preferred_id'])
+        self.assertEqual(status['servers'], [{"id": "10", "name": "shared", "owner_id": None, "team_owned": False, "owner_conflict": False, "job_id": None, "job_conflict": False}])
+        self.assertEqual(status['preferred_id'], '10')
         self.assertEqual(self.request('/private-servers/invalidate', {"user_id": "3", "place": 123})[0], 400)
         self.assertEqual(self.request('/private-servers/invalidate', {"user_id": "2", "place": 123})[0], 200)
         self.assertFalse(self.request('/private-servers?place=123')[1]['complete'])
@@ -120,6 +123,35 @@ class TeamTest(unittest.TestCase):
         self.assertTrue(result['servers'][2]['owner_conflict'])
         self.assertIsNone(result['servers'][2]['owner_id'])
         self.assertEqual(submit('1', [{"id": "10", "name": "x", "owner_id": "abc"}])[0], 400)
+
+    def test_running_shared_server_can_be_kept_open_by_non_roster_player(self):
+        self.assertEqual(self.request('/roster', {"leader": "1", "members": {"1": 0}})[0], 200)
+        rows = [
+            {"id": "10", "name": "idle team", "owner_id": "1"},
+            {"id": "20", "name": "keeper", "owner_id": "99", "job_id": "11111111-1111-4111-8111-111111111111"},
+        ]
+        self.assertEqual(self.request('/private-servers', {"user_id": "1", "place": 123, "complete": True, "servers": rows})[0], 200)
+        result = self.request('/private-servers?place=123')[1]
+        self.assertEqual(result['preferred_id'], '20')
+        self.assertEqual(result['servers'][0]['name'], 'keeper')
+        self.assertFalse(result['servers'][0]['team_owned'])
+
+    def test_private_server_instance_requires_valid_nonconflicting_job_id(self):
+        self.assertEqual(self.request('/roster', {"leader": "1", "members": {"1": 0, "2": 1}})[0], 200)
+        def submit(uid, row):
+            return self.request('/private-servers', {"user_id": uid, "place": 123, "complete": True, "servers": [row]})
+        a = '11111111-1111-4111-8111-111111111111'
+        b = '22222222-2222-4222-8222-222222222222'
+        self.assertEqual(submit('1', {"id":"20", "name":"A", "owner_id":"1", "job_id":a})[0], 200)
+        self.assertEqual(submit('2', {"id":"20", "name":"A"})[0], 200)
+        self.assertEqual(self.request('/private-servers?place=123')[1]['servers'][0]['job_id'], a)
+        self.assertEqual(submit('2', {"id":"20", "name":"A", "job_id":b})[0], 200)
+        row = self.request('/private-servers?place=123')[1]['servers'][0]
+        self.assertTrue(row['job_conflict'])
+        self.assertIsNone(row['job_id'])
+        self.assertEqual(submit('2', {"id":"20", "name":"A", "job_id":"not-a-uuid"})[0], 400)
+        self.assertEqual(submit('2', {"id":"20", "name":"A", "job_id":"00000000-0000-0000-0000-000000000000"})[0], 400)
+        self.assertEqual(submit('2', {"id":"20", "name":"A", "accessCode":"secret"})[0], 400)
 
     def test_join_adds_free_index_preserving_leader_and_is_idempotent(self):
         self.assertEqual(self.request('/roster', {"leader": "1", "members": {"1": 0, "2": 2}})[0], 200)

@@ -97,6 +97,8 @@ local botEnabled = true     -- master toggle
 local followEnabled = true  -- follow human players when idle
 local aimClickEnabled = true -- toggle mouse-click-on-enemy
 local autoDungeonEnabled = false
+local usePublicEnabled = false
+local privateTestEnabled = false
 local autoUpdateEnabled = true
 local nextUpdateCheck = 0
 local updaterActive = true
@@ -109,6 +111,8 @@ if type(readfile) == "function" then
         if type(saved.followEnabled) == "boolean" then followEnabled = saved.followEnabled end
         if type(saved.aimClickEnabled) == "boolean" then aimClickEnabled = saved.aimClickEnabled end
         if type(saved.autoDungeonEnabled) == "boolean" then autoDungeonEnabled = saved.autoDungeonEnabled end
+        if type(saved.usePublicEnabled) == "boolean" then usePublicEnabled = saved.usePublicEnabled end
+        if type(saved.privateTestEnabled) == "boolean" then privateTestEnabled = saved.privateTestEnabled end
         if type(saved.autoUpdateEnabled) == "boolean" then autoUpdateEnabled = saved.autoUpdateEnabled end
     end
 end
@@ -118,7 +122,7 @@ local function saveSettings()
         writefile(settingsFile, settingsHttp:JSONEncode({
             botEnabled = botEnabled, followEnabled = followEnabled,
             aimClickEnabled = aimClickEnabled, autoDungeonEnabled = autoDungeonEnabled,
-            autoUpdateEnabled = autoUpdateEnabled,
+            autoUpdateEnabled = autoUpdateEnabled, usePublicEnabled = usePublicEnabled, privateTestEnabled = privateTestEnabled,
         }))
     end)
     if not ok then warn("[WIP] Could not save settings: " .. tostring(err)) end
@@ -302,6 +306,7 @@ local coordinationFile = "robloxlua-team-config.json"
 local teamEnv = type(getgenv) == "function" and getgenv() or _G
 coordination.waitForTeam = teamEnv.WipPreviousJob ~= nil
 local lastJoinAttempt = 0
+local dungeonEntrancePart, isOutsideDungeon
 local coordinationGeneration = (teamEnv.WipCoordinationGeneration or 0) + 1
 teamEnv.WipCoordinationGeneration = coordinationGeneration
 
@@ -441,6 +446,10 @@ end
 local function startCoordination()
     track(TeleportService.TeleportInitFailed:Connect(function(player, result, message)
         if teamEnv.WipCoordinationGeneration == coordinationGeneration and player == LocalPlayer then
+            local reason = (tostring(result) .. " " .. tostring(message)):lower()
+            if coordination.attemptedPrivate and (reason:find("unauthorized", 1, true) or reason:find("permission", 1, true) or reason:find("not authorized", 1, true)) then
+                coordination.deniedServer = coordination.attemptedPrivate
+            end
             coordination.joinStatus = "Join failed: " .. tostring(result) .. " " .. tostring(message)
             warn("[WIP team] Join failed: " .. tostring(result) .. " " .. tostring(message))
         end
@@ -478,7 +487,9 @@ local function startCoordination()
                         end
                         local heartbeat, hbErr = teamRequest("POST", "/heartbeat", {
                             user_id = tostring(LocalPlayer.UserId), place = game.PlaceId, job = game.JobId, ready = not not loaded,
-                            debug = { bot = botEnabled, follow = followEnabled, phase = coordination.phase or "starting" },
+                            debug = { bot = botEnabled, follow = followEnabled, phase = coordination.phase or "starting",
+                                allowPublic = usePublicEnabled, deniedServer = coordination.deniedServer, publicJob = coordination.publicJob,
+                                privateTest = privateTestEnabled, launchPrivate = coordination.launchPrivate },
                             observations = next(observations) and observations or nil,
                         })
                         local present = true
@@ -494,28 +505,88 @@ local function startCoordination()
                         coordination.ready = state.all_ready == true and present
                         if coordination.ready then coordination.waitForTeam = false end
                         coordination.status = heartbeat and (coordination.ready and "All accounts ready" or "Waiting for team") or hbErr
+                        coordination.allPresent = state.all_present == true
                         local leader = state.leader_location
-                        local oldJob = teamEnv.WipPreviousJob
-                        if heartbeat and loaded and LocalPlayer.UserId ~= remoteLeader and leader and leader.ready
-                            and leader.job ~= game.JobId then
-                            local delay = leader.job == oldJob and 60 or 30
-                            local remaining = math.max(0, delay - (os.clock() - startupAt), 30 - (os.clock() - lastJoinAttempt))
-                            if remaining <= 0 then
-                                lastJoinAttempt = os.clock()
-                                coordination.joinStatus = "Attempting to join leader"
-                                print("[WIP team] Attempting to join the leader's server")
-                                local ok, joinErr = pcall(function()
-                                    TeleportService:TeleportToPlaceInstance(leader.place, leader.job, LocalPlayer)
-                                end)
-                                if not ok then
-                                    coordination.joinStatus = "Join failed: " .. tostring(joinErr)
-                                    warn("[WIP team] " .. coordination.joinStatus)
-                                end
-                            elseif not coordination.joinStatus then
-                                coordination.joinStatus = "Waiting before joining leader"
+                        local testing = (LocalPlayer.UserId == remoteLeader and privateTestEnabled)
+                            or (leader and leader.debug and leader.debug.privateTest == true)
+                        coordination.privateTest = not not testing
+                        coordination.launchPrivate = nil
+                        local lobby = game.PlaceId == 5712833750 and dungeonEntrancePart and isOutsideDungeon
+                            and isOutsideDungeon(char and char:FindFirstChild("HumanoidRootPart"), dungeonEntrancePart())
+                        if (autoDungeonEnabled or testing) and lobby and coordination.allPresent then
+                            if not coordination.privateChecked or os.clock() - coordination.privateChecked > 10 then
+                                coordination.privateData = teamRequest("GET", "/private-servers?place=5712833750")
+                                coordination.privateChecked = os.clock()
                             end
-                        elseif leader and leader.job == game.JobId then
-                            coordination.joinStatus = nil
+                            local data = coordination.privateData
+                            local selected = data and data.complete and data.servers and data.servers[1] or nil
+                            local denied = false
+                            if selected then
+                                for _, peer in pairs(state.presence or {}) do
+                                    if peer.debug and peer.debug.deniedServer == selected.id then denied = true end
+                                end
+                            end
+                            local allowPublic = not testing and leader and leader.debug and leader.debug.allowPublic == true
+                            local fallback = data and data.complete and (not selected or denied) and allowPublic
+                            local target, targetPrivate
+                            if not data or not data.complete then
+                                coordination.routeStatus = "Waiting for private-server reports from every bot"
+                            elseif denied and not allowPublic then
+                                coordination.routeStatus = "Private server permission denied; enable Use public on leader to fall back"
+                            elseif not selected and not allowPublic then
+                                coordination.routeStatus = "No shared private server; Use public is off"
+                            elseif fallback then
+                                if LocalPlayer.UserId == remoteLeader and not coordination.publicJob then
+                                    local requestFn = request or http_request or (syn and syn.request)
+                                    local ok, res = pcall(function()
+                                        return requestFn({ Url = "https://games.roblox.com/v1/games/5712833750/servers/Public?sortOrder=Asc&limit=100", Method = "GET" })
+                                    end)
+                                    if ok and type(res) == "table" and (res.StatusCode or res.Status) == 200 then
+                                        local decoded, response = pcall(function() return HttpService:JSONDecode(res.Body) end)
+                                        if decoded and type(response) == "table" then
+                                            local count = 0
+                                            for _ in pairs(received) do count = count + 1 end
+                                            for _, server in ipairs(response.data or {}) do
+                                                if type(server.id) == "string" and type(server.playing) == "number" and type(server.maxPlayers) == "number"
+                                                    and server.maxPlayers - server.playing >= count then
+                                                    coordination.publicJob = server.id
+                                                    break
+                                                end
+                                            end
+                                        end
+                                    end
+                                end
+                                target = LocalPlayer.UserId == remoteLeader and coordination.publicJob or (leader and leader.debug and leader.debug.publicJob)
+                                coordination.routeStatus = target and "Public fallback selected" or "Waiting for an available public server"
+                            elseif selected.job_conflict then
+                                coordination.routeStatus = "Conflicting private instance reports; waiting for sync"
+                            elseif not selected.job_id then
+                                if testing and LocalPlayer.UserId == remoteLeader then coordination.launchPrivate = selected.id end
+                                coordination.routeStatus = "Waiting for leader browser to start private server"
+                            else
+                                target, targetPrivate = selected.job_id, selected.id
+                                coordination.publicJob = nil
+                                coordination.routeStatus = "Preferred private server: " .. tostring(selected.name)
+                            end
+                            coordination.routeJob = target
+                            if target and target ~= game.JobId and heartbeat and loaded then
+                                local leaderReady = LocalPlayer.UserId == remoteLeader or (leader and leader.place == game.PlaceId and leader.job == target and leader.ready)
+                                if leaderReady and os.clock() - lastJoinAttempt >= 30 then
+                                    lastJoinAttempt = os.clock()
+                                    coordination.attemptedPrivate = targetPrivate
+                                    coordination.joinStatus = "Joining " .. (targetPrivate and "preferred private server" or "public server")
+                                    local ok, joinErr = pcall(function() TeleportService:TeleportToPlaceInstance(game.PlaceId, target, LocalPlayer) end)
+                                    if not ok then coordination.joinStatus = "Join failed: " .. tostring(joinErr) end
+                                end
+                            elseif target == game.JobId then
+                                coordination.joinStatus = nil
+                            end
+                        elseif (autoDungeonEnabled or testing) and lobby then
+                            coordination.routeJob = nil
+                            coordination.routeStatus = "Waiting for all selected accounts to come online"
+                        elseif not autoDungeonEnabled and not testing then
+                            coordination.routeJob = nil
+                            coordination.routeStatus = nil
                         end
                     else
                         coordination.ready = false
@@ -796,6 +867,7 @@ local function buildTeamUI()
         while gui.Parent do
             info.Text = "Team: " .. coordination.status .. (coordination.editing and " (unsaved roster)" or "")
                 .. (coordination.publishStatus and ("\n" .. coordination.publishStatus) or "")
+                .. (coordination.routeStatus and ("\n" .. coordination.routeStatus) or "")
                 .. (coordination.joinStatus and ("\n" .. coordination.joinStatus) or "")
                 .. (coordination.dungeonStatus and ("\n" .. coordination.dungeonStatus) or "")
                 .. (coordination.phase and ("\nGoal: " .. coordination.phase) or "")
@@ -1404,6 +1476,8 @@ local statusLabel = nil
 local clickButton = nil
 local dungeonButton = nil
 local updateButton = nil
+local publicButton = nil
+local privateTestButton = nil
 local inputConnection = nil
 
 local function updateStatus()
@@ -1419,6 +1493,14 @@ local function updateStatus()
     if dungeonButton then
         dungeonButton.Text = "[I] Dungeon: " .. (autoDungeonEnabled and "ON" or "OFF")
         dungeonButton.BackgroundColor3 = autoDungeonEnabled and Color3.fromRGB(0, 120, 80) or Color3.fromRGB(75, 75, 75)
+    end
+    if privateTestButton then
+        privateTestButton.Text = "[B] Private test: " .. (privateTestEnabled and "ON" or "OFF")
+        privateTestButton.BackgroundColor3 = privateTestEnabled and Color3.fromRGB(0, 120, 80) or Color3.fromRGB(75, 75, 75)
+    end
+    if publicButton then
+        publicButton.Text = "[P] Use public: " .. (usePublicEnabled and "ON" or "OFF")
+        publicButton.BackgroundColor3 = usePublicEnabled and Color3.fromRGB(0, 120, 80) or Color3.fromRGB(75, 75, 75)
     end
     if updateButton then
         updateButton.Text = "[H] Auto update: " .. (autoUpdateEnabled and "ON" or "OFF")
@@ -1437,7 +1519,7 @@ local function initControls()
     gui.Parent = CoreGui
 
     local panel = Instance.new("Frame")
-    panel.Size = UDim2.new(0, 480, 0, 82)
+    panel.Size = UDim2.new(0, 480, 0, 110)
     panel.Position = UDim2.new(0, 8, 0, 4)
     panel.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
     panel.BackgroundTransparency = 0.2
@@ -1498,12 +1580,46 @@ local function initControls()
         saveSettings()
         updateStatus()
     end)
+    publicButton = Instance.new("TextButton")
+    publicButton.Size = UDim2.new(0, 190, 0, 25)
+    publicButton.Position = UDim2.new(0, 198, 0, 53)
+    publicButton.TextColor3 = Color3.new(1, 1, 1)
+    publicButton.Parent = panel
+    publicButton.MouseButton1Click:Connect(function()
+        usePublicEnabled = not usePublicEnabled
+        saveSettings()
+        updateStatus()
+    end)
+    privateTestButton = Instance.new("TextButton")
+    privateTestButton.Size = UDim2.new(0, 190, 0, 25)
+    privateTestButton.Position = UDim2.new(0, 4, 0, 81)
+    privateTestButton.TextColor3 = Color3.new(1, 1, 1)
+    privateTestButton.Parent = panel
+    privateTestButton.MouseButton1Click:Connect(function()
+        privateTestEnabled = not privateTestEnabled
+        coordination.launchPrivate = nil
+        saveSettings()
+        updateStatus()
+    end)
     updateStatus()
 
     if inputConnection then inputConnection:Disconnect() end
     inputConnection = UserInputService.InputBegan:Connect(function(input)
         if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
         if UserInputService:GetFocusedTextBox() then return end
+        if input.KeyCode == Enum.KeyCode.B then
+            privateTestEnabled = not privateTestEnabled
+            coordination.launchPrivate = nil
+            saveSettings()
+            updateStatus()
+            return
+        end
+        if input.KeyCode == Enum.KeyCode.P then
+            usePublicEnabled = not usePublicEnabled
+            saveSettings()
+            updateStatus()
+            return
+        end
         if input.KeyCode == Enum.KeyCode.H then
             autoUpdateEnabled = not autoUpdateEnabled
             nextUpdateCheck = 0
@@ -1736,7 +1852,7 @@ local function cleanupWipInstances()
     end
 end
 
-local function dungeonEntrancePart()
+dungeonEntrancePart = function()
     local entrance = Workspace:FindFirstChild("DungeonEntrance")
     if not entrance then return nil end
     local trigger = entrance:FindFirstChild("PadTrigger")
@@ -1744,7 +1860,7 @@ local function dungeonEntrancePart()
     return nil
 end
 
-local function isOutsideDungeon(root, pad)
+isOutsideDungeon = function(root, pad)
     local map = getCurrentMap()
     if not map then return true end
     if not root or not pad or not mapCenters then return false end
@@ -1857,6 +1973,11 @@ local function moveToDungeonPad(root, humanoid, pad, dt)
     currentGoal = nil
     disarmWeaponTouch()
     releaseCamera()
+    if privateTestEnabled or coordination.privateTest then
+        coordination.dungeonStatus = "Private server test: dungeon paused"
+        pauseMovement(humanoid, root)
+        return
+    end
     if not autoDungeonEnabled then
         coordination.dungeonStatus = "Auto Dungeon off"
         pauseMovement(humanoid, root)
@@ -1868,6 +1989,12 @@ local function moveToDungeonPad(root, humanoid, pad, dt)
         return
     end
     jumpWhileWaitingAtPad(root, humanoid, pad)
+    if game.PlaceId == 5712833750 and (not coordination.allPresent or not coordination.privateChecked
+        or os.clock() - coordination.privateChecked > 20 or coordination.routeJob ~= game.JobId) then
+        coordination.dungeonStatus = coordination.routeStatus or "Waiting for server selection"
+        pauseMovement(humanoid, root)
+        return
+    end
     if not coordination.ready or not teamLeader or team[LocalPlayer.UserId] == nil then
         coordination.dungeonStatus = "Waiting for all selected accounts"
         pauseMovement(humanoid, root)

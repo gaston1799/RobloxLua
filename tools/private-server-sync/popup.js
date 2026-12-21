@@ -38,3 +38,11 @@ save.addEventListener("click", async () => {
 });
 sync.addEventListener("click", doSync);
 chrome.storage.local.get("lastStatus").then(saved => render(saved.lastStatus));
+
+chrome.storage.local.get("lastLaunchStatus").then(saved => {
+  const entry = saved.lastLaunchStatus;
+  if (!entry) return;
+  const note = document.createElement("p");
+  note.textContent = `Last launch: ${entry.stage} at ${new Date(entry.checkedAt).toLocaleTimeString()}`;
+  document.body.appendChild(note);
+});

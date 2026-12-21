@@ -1,11 +1,12 @@
 {
   "manifest_version": 3,
   "name": "WIP Team Private Server Sync",
-  "version": "0.2.0",
+  "version": "0.4.0",
   "description": "Compare private servers available to the signed-in Roblox team.",
-  "permissions": ["storage", "alarms"],
+  "permissions": ["storage", "alarms", "scripting"],
   "host_permissions": [
     "https://users.roblox.com/*",
+    "https://www.roblox.com/*",
     "https://games.roblox.com/*",
     "http://192.168.7.93/*"
   ],
