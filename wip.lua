@@ -530,8 +530,13 @@ local function startCoordination()
                             local target, targetPrivate
                             if not data or not data.complete then
                                 coordination.routeStatus = "Waiting for private-server reports from every bot"
+                            elseif denied and testing and LocalPlayer.UserId == remoteLeader then
+                                -- Joining by running JobId can be rejected even when the
+                                -- browser account can enter with its private-server access.
+                                coordination.launchPrivate = selected.id
+                                coordination.routeStatus = "Direct private join failed; trying leader browser"
                             elseif denied and not allowPublic then
-                                coordination.routeStatus = "Private server permission denied; enable Use public on leader to fall back"
+                                coordination.routeStatus = "Direct private join rejected; check server access"
                             elseif not selected and not allowPublic then
                                 coordination.routeStatus = "No shared private server; Use public is off"
                             elseif fallback then
@@ -1597,6 +1602,7 @@ local function initControls()
     privateTestButton.MouseButton1Click:Connect(function()
         privateTestEnabled = not privateTestEnabled
         coordination.launchPrivate = nil
+        coordination.deniedServer = nil
         saveSettings()
         updateStatus()
     end)
@@ -1609,6 +1615,7 @@ local function initControls()
         if input.KeyCode == Enum.KeyCode.B then
             privateTestEnabled = not privateTestEnabled
             coordination.launchPrivate = nil
+            coordination.deniedServer = nil
             saveSettings()
             updateStatus()
             return
