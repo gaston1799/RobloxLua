@@ -437,7 +437,10 @@ local function showPrivateServers()
         local rows = {}
         for _, server in ipairs(data.servers or {}) do
             local prefix = server.id == data.preferred_id and "[Preferred] " or (server.team_owned and "[Team-owned] " or "")
-            rows[#rows + 1] = prefix .. tostring(server.name) .. " (" .. tostring(server.id) .. ")"
+            local detail = ""
+            if server.team_live then detail = detail .. " - team live" end
+            if type(server.playing) == "number" then detail = detail .. " - " .. tostring(server.playing) .. " playing" end
+            rows[#rows + 1] = prefix .. tostring(server.name) .. " (" .. tostring(server.id) .. ")" .. detail
         end
         lines = math.max(1, #rows)
         list.Text = #rows > 0 and table.concat(rows, "\n") or "No shared servers reported."
@@ -448,17 +451,34 @@ local function showPrivateServers()
     scroll.CanvasSize = UDim2.new(0, 0, 0, height)
 end
 
+local function reportTeleportFailure(result, message)
+    local reason = (tostring(result) .. " " .. tostring(message)):lower()
+    local unauthorized = reason:find("unauthorized", 1, true) or reason:find("permission", 1, true) or reason:find("not authorized", 1, true)
+    local gone = reason:find("no longer available", 1, true) or reason:find("not found", 1, true)
+        or reason:find("game closed", 1, true) or reason:find("is closed", 1, true) or reason:find("does not exist", 1, true)
+    if coordination.attemptedPrivate and unauthorized then
+        coordination.deniedServer = coordination.attemptedPrivate
+        publicDeniedServer = coordination.deniedServer
+        saveSettings()
+    elseif gone and coordination.attemptedJob then
+        -- 771 "Server is no longer available": the instance ended between extension syncs.
+        -- Remember the dead job id so the selector stops re-teleporting to it every 30 s.
+        coordination.deadJobs = coordination.deadJobs or {}
+        coordination.deadJobs[coordination.attemptedJob] = os.clock()
+        if not coordination.attemptedPrivate and LocalPlayer.UserId == teamLeader then
+            coordination.publicJob = nil
+            publicFallbackJob = nil
+            saveSettings()
+        end
+    end
+    coordination.joinStatus = "Join failed: " .. tostring(result) .. " " .. tostring(message)
+    warn("[WIP team] Join failed: " .. tostring(result) .. " " .. tostring(message))
+end
+
 local function startCoordination()
     track(TeleportService.TeleportInitFailed:Connect(function(player, result, message)
         if teamEnv.WipCoordinationGeneration == coordinationGeneration and player == LocalPlayer then
-            local reason = (tostring(result) .. " " .. tostring(message)):lower()
-            if coordination.attemptedPrivate and (reason:find("unauthorized", 1, true) or reason:find("permission", 1, true) or reason:find("not authorized", 1, true)) then
-                coordination.deniedServer = coordination.attemptedPrivate
-                publicDeniedServer = coordination.deniedServer
-                saveSettings()
-            end
-            coordination.joinStatus = "Join failed: " .. tostring(result) .. " " .. tostring(message)
-            warn("[WIP team] Join failed: " .. tostring(result) .. " " .. tostring(message))
+            reportTeleportFailure(result, message)
         end
     end))
     task.spawn(function()
@@ -533,10 +553,34 @@ local function startCoordination()
                                     coordination.privateChecked = os.clock()
                                 end
                                 data = coordination.privateData
-                                selected = data and data.complete and data.servers and data.servers[1] or nil
-                                if selected then
+                                if data and data.complete and type(data.servers) == "table" then
+                                    local deniedIds = {}
                                     for _, peer in pairs(state.presence or {}) do
-                                        if peer.debug and peer.debug.deniedServer == selected.id then denied = true end
+                                        if peer.debug and type(peer.debug.deniedServer) == "string" then deniedIds[peer.debug.deniedServer] = true end
+                                    end
+                                    local now = os.clock()
+                                    coordination.deadJobs = coordination.deadJobs or {}
+                                    for job, at in pairs(coordination.deadJobs) do
+                                        if now - at > 600 then coordination.deadJobs[job] = nil end
+                                    end
+                                    local deadInstance, deniedServer = nil, nil
+                                    for _, server in ipairs(data.servers) do
+                                        if deniedIds[server.id] then
+                                            deniedServer = deniedServer or server
+                                        elseif server.job_id and coordination.deadJobs[server.job_id] then
+                                            deadInstance = deadInstance or server
+                                        else
+                                            selected = server
+                                            break
+                                        end
+                                    end
+                                    if not selected and deadInstance then
+                                        -- Its instance ended: drop the dead job_id so the branch below
+                                        -- relaunches it (testing) instead of retrying the same dead job.
+                                        selected = { id = deadInstance.id, name = deadInstance.name, owner_id = deadInstance.owner_id,
+                                            team_owned = deadInstance.team_owned, job_id = nil, dead_job = deadInstance.job_id }
+                                    elseif not selected and deniedServer then
+                                        selected, denied = deniedServer, true
                                     end
                                 end
                             end
@@ -596,7 +640,13 @@ local function startCoordination()
                                     coordination.routeStatus = "Conflicting private instance reports; waiting for sync"
                                 elseif not selected.job_id then
                                     if testing and LocalPlayer.UserId == remoteLeader then coordination.launchPrivate = selected.id end
-                                    coordination.routeStatus = "Waiting for leader browser to start private server"
+                                    if selected.dead_job then
+                                        coordination.routeStatus = (testing and LocalPlayer.UserId == remoteLeader)
+                                            and "Private instance ended; asking leader browser to restart it"
+                                            or "Private server instance ended; waiting for a new one"
+                                    else
+                                        coordination.routeStatus = "Waiting for leader browser to start private server"
+                                    end
                                 else
                                     target, targetPrivate = selected.job_id, selected.id
                                     coordination.publicJob = nil
@@ -609,11 +659,13 @@ local function startCoordination()
                                 if leaderReady and os.clock() - lastJoinAttempt >= 30 then
                                     lastJoinAttempt = os.clock()
                                     coordination.attemptedPrivate = targetPrivate
+                                    coordination.attemptedJob = target
                                     coordination.joinStatus = "Joining " .. (targetPrivate and "preferred private server" or "public server")
                                     local ok, joinErr = pcall(function() TeleportService:TeleportToPlaceInstance(game.PlaceId, target, LocalPlayer) end)
                                     if not ok then coordination.joinStatus = "Join failed: " .. tostring(joinErr) end
                                 end
                             elseif target == game.JobId then
+                                coordination.attemptedPrivate, coordination.attemptedJob = nil, nil
                                 coordination.joinStatus = nil
                             end
                         elseif (autoDungeonEnabled or testing) and lobby then

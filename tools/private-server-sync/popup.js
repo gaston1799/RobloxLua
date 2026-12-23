@@ -18,7 +18,11 @@ function render(result) {
   for (const server of common.servers) {
     const item = document.createElement("li");
     const label = server.id === common.preferred_id ? "Preferred — " : server.team_owned ? "Team-owned — " : "";
-    item.textContent = `${label}${server.name} (${server.id})`;
+    const notes = [];
+    if (server.team_live) notes.push("team live");
+    if (typeof server.playing === "number") notes.push(`${server.playing} playing`);
+    const detail = notes.length ? ` — ${notes.join(", ")}` : "";
+    item.textContent = `${label}${server.name} (${server.id})${detail}`;
     list.appendChild(item);
   }
 }

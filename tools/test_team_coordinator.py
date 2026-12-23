@@ -91,7 +91,7 @@ class TeamTest(unittest.TestCase):
         self.assertEqual(submit('2', [server('10', 'shared'), server('30', 'two')])[0], 200)
         status = self.request('/private-servers?place=123')[1]
         self.assertTrue(status['complete'])
-        self.assertEqual(status['servers'], [{"id": "10", "name": "shared", "owner_id": None, "team_owned": False, "owner_conflict": False, "job_id": None, "job_conflict": False}])
+        self.assertEqual(status['servers'], [{"id": "10", "name": "shared", "owner_id": None, "team_owned": False, "owner_conflict": False, "job_id": None, "job_conflict": False, "playing": None, "team_live": False}])
         self.assertEqual(status['preferred_id'], '10')
         self.assertEqual(self.request('/private-servers/invalidate', {"user_id": "3", "place": 123})[0], 400)
         self.assertEqual(self.request('/private-servers/invalidate', {"user_id": "2", "place": 123})[0], 200)
@@ -123,6 +123,39 @@ class TeamTest(unittest.TestCase):
         self.assertTrue(result['servers'][2]['owner_conflict'])
         self.assertIsNone(result['servers'][2]['owner_id'])
         self.assertEqual(submit('1', [{"id": "10", "name": "x", "owner_id": "abc"}])[0], 400)
+
+    def test_empty_shared_server_preferred_but_team_live_server_kept(self):
+        self.assertEqual(self.request('/roster', {"leader": "1", "members": {"1": 0, "2": 1}})[0], 200)
+        def submit(uid, servers):
+            return self.request('/private-servers', {"user_id": uid, "place": 123, "complete": True, "servers": servers})
+        a = '11111111-1111-4111-8111-111111111111'
+        b = '22222222-2222-4222-8222-222222222222'
+        rows = [
+            {"id": "10", "name": "busy mutual", "owner_id": "2", "job_id": a, "playing": 3},
+            {"id": "20", "name": "empty", "owner_id": "9", "job_id": b, "playing": 0},
+        ]
+        self.assertEqual(submit('1', rows)[0], 200)
+        self.assertEqual(submit('2', rows)[0], 200)
+        result = self.request('/private-servers?place=123')[1]
+        self.assertEqual([row['id'] for row in result['servers']], ['20', '10'])
+        self.assertEqual(result['servers'][0]['playing'], 0)
+        self.assertEqual(result['preferred_id'], '20')
+        # A roster member live inside a server keeps the team there instead of splitting.
+        self.assertEqual(self.request('/heartbeat', {"user_id": "1", "place": 123, "job": a, "ready": True})[0], 200)
+        result = self.request('/private-servers?place=123')[1]
+        self.assertEqual([row['id'] for row in result['servers']], ['10', '20'])
+        self.assertTrue(result['servers'][0]['team_live'])
+        self.assertEqual(result['preferred_id'], '10')
+        # Invalid counts are rejected; the highest snapshot count wins.
+        self.assertEqual(submit('2', [{"id": "20", "name": "empty", "owner_id": "9", "job_id": b, "playing": -1}])[0], 400)
+        self.assertEqual(submit('2', [{"id": "20", "name": "empty", "owner_id": "9", "job_id": b, "playing": "many"}])[0], 400)
+        self.assertEqual(submit('2', [{"id": "20", "name": "empty", "owner_id": "9", "job_id": b, "playing": 0}])[0], 200)
+        self.assertEqual(submit('1', [
+            {"id": "20", "name": "empty", "owner_id": "9", "job_id": b, "playing": 2},
+            {"id": "10", "name": "busy mutual", "owner_id": "2", "job_id": a, "playing": 3},
+        ])[0], 200)
+        by_id = {row['id']: row for row in self.request('/private-servers?place=123')[1]['servers']}
+        self.assertEqual(by_id['20']['playing'], 2)
 
     def test_running_shared_server_can_be_kept_open_by_non_roster_player(self):
         self.assertEqual(self.request('/roster', {"leader": "1", "members": {"1": 0}})[0], 200)

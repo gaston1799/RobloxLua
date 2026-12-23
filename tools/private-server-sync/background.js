@@ -59,6 +59,8 @@ async function sync() {
         const id = String(value);
         const name = typeof row.name === "string" ? row.name.slice(0, 100) : `Private server ${id}`;
         const entry = { id, name };
+        // Player count lets the coordinator prefer an instance with nobody live in it.
+        if (Number.isInteger(row.playing) && row.playing >= 0 && row.playing <= 1000) entry.playing = row.playing;
         // A running instance may expose its JobId in row.id. Never forward accessCode.
         if (typeof row.id === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(row.id)
             && !/^00000000-0000-0000-0000-000000000000$/i.test(row.id)) entry.job_id = row.id.toLowerCase();

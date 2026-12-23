@@ -99,16 +99,24 @@ class Handler(BaseHTTPRequestHandler):
                     current = set(data["servers"])
                     ids = current if ids is None else ids & current
                 first = next(iter(snapshots.values()))["servers"]
+                # Roster members that are currently live inside a server of this place.
+                live_jobs = {p["job"] for uid, p in presence.items()
+                             if uid in members and p["place"] == place and now - p["at"] < 20}
                 servers = []
                 for server_id in ids or ():
                     owners = {data["servers"][server_id]["owner_id"] for data in snapshots.values() if data["servers"][server_id]["owner_id"] is not None}
                     owner = next(iter(owners)) if len(owners) == 1 else None
                     jobs = {data["servers"][server_id]["job_id"] for data in snapshots.values() if data["servers"][server_id]["job_id"] is not None}
                     job = next(iter(jobs)) if len(jobs) == 1 else None
-                    servers.append({"id": server_id, "name": first[server_id]["name"], "owner_id": owner, "team_owned": owner in members if owner else False, "owner_conflict": len(owners) > 1, "job_id": job, "job_conflict": len(jobs) > 1})
-                # Prefer a running shared server, then a team-owned one. A non-bot
-                # keeper may be the only player holding the instance open.
-                servers.sort(key=lambda server: (not bool(server["job_id"]), not server["team_owned"], int(server["id"])))
+                    counts = [data["servers"][server_id].get("playing") for data in snapshots.values()]
+                    counts = [count for count in counts if count is not None]
+                    playing = max(counts) if counts else None
+                    servers.append({"id": server_id, "name": first[server_id]["name"], "owner_id": owner, "team_owned": owner in members if owner else False, "owner_conflict": len(owners) > 1, "job_id": job, "job_conflict": len(jobs) > 1, "playing": playing, "team_live": bool(job and job in live_jobs)})
+                # Prefer a server the team is already in, then a running shared server
+                # with nobody live in it (no mutuals in the instance), then one with
+                # players, then a team-owned one. A non-bot keeper may be the only
+                # player holding the instance open. Unknown counts sort with players.
+                servers.sort(key=lambda server: (not server["team_live"], server["playing"] != 0, not bool(server["job_id"]), not server["team_owned"], int(server["id"])))
                 preferred = servers[0]["id"] if servers else None
                 return self.reply(200, {"complete": True, "received": len(members), "expected": len(members), "preferred_id": preferred, "servers": servers})
         if self.path != "/state":
@@ -173,11 +181,14 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError("invalid or incomplete private-server list")
                     clean = {}
                     for server in servers:
-                        if not isinstance(server, dict) or not {"id", "name"} <= set(server) or set(server) - {"id", "name", "owner_id", "job_id"}:
-                            raise ValueError("server must contain only id, name and optional owner_id and job_id")
+                        if not isinstance(server, dict) or not {"id", "name"} <= set(server) or set(server) - {"id", "name", "owner_id", "job_id", "playing"}:
+                            raise ValueError("server must contain only id, name and optional owner_id, job_id and playing")
                         sid, name = server["id"], server["name"]
                         if not isinstance(sid, str) or not sid.isdigit() or len(sid) > 20 or int(sid) <= 0 or not isinstance(name, str) or len(name) > 100 or sid in clean:
                             raise ValueError("invalid or duplicate private server")
+                        playing = server.get("playing")
+                        if playing is not None and (type(playing) is not int or not 0 <= playing <= 1000):
+                            raise ValueError("invalid player count")
                         owner = server.get("owner_id")
                         if owner is not None and (not isinstance(owner, str) or not owner.isdigit() or len(owner) > 20 or int(owner) <= 0):
                             raise ValueError("invalid owner ID")
@@ -192,7 +203,7 @@ class Handler(BaseHTTPRequestHandler):
                             if parsed_job.int == 0 or str(parsed_job) != job.lower():
                                 raise ValueError("invalid instance ID")
                             job = str(parsed_job)
-                        clean[sid] = {"name": name, "owner_id": owner, "job_id": job}
+                        clean[sid] = {"name": name, "owner_id": owner, "job_id": job, "playing": playing}
                     private_lists[(place, uid)] = {"at": time.monotonic(), "servers": clean}
                 elif self.path == "/heartbeat":
                     uid = str(data.get("user_id", ""))
