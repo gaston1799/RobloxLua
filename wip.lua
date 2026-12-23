@@ -97,6 +97,8 @@ local followEnabled = true  -- follow human players when idle
 local aimClickEnabled = true -- toggle mouse-click-on-enemy
 local autoDungeonEnabled = false
 local usePublicEnabled = false
+local publicFallbackJob = nil
+local publicDeniedServer = nil
 local privateTestEnabled = false
 local autoUpdateEnabled = true
 local nextUpdateCheck = 0
@@ -111,6 +113,8 @@ if type(readfile) == "function" then
         if type(saved.aimClickEnabled) == "boolean" then aimClickEnabled = saved.aimClickEnabled end
         if type(saved.autoDungeonEnabled) == "boolean" then autoDungeonEnabled = saved.autoDungeonEnabled end
         if type(saved.usePublicEnabled) == "boolean" then usePublicEnabled = saved.usePublicEnabled end
+        if type(saved.publicFallbackJob) == "string" and #saved.publicFallbackJob <= 100 then publicFallbackJob = saved.publicFallbackJob end
+        if type(saved.publicDeniedServer) == "string" and saved.publicDeniedServer:match("^%d+$") then publicDeniedServer = saved.publicDeniedServer end
         if type(saved.privateTestEnabled) == "boolean" then privateTestEnabled = saved.privateTestEnabled end
         if type(saved.autoUpdateEnabled) == "boolean" then autoUpdateEnabled = saved.autoUpdateEnabled end
     end
@@ -122,6 +126,7 @@ local function saveSettings()
             botEnabled = botEnabled, followEnabled = followEnabled,
             aimClickEnabled = aimClickEnabled, autoDungeonEnabled = autoDungeonEnabled,
             autoUpdateEnabled = autoUpdateEnabled, usePublicEnabled = usePublicEnabled, privateTestEnabled = privateTestEnabled,
+            publicFallbackJob = publicFallbackJob, publicDeniedServer = publicDeniedServer,
         }))
     end)
     if not ok then warn("[WIP] Could not save settings: " .. tostring(err)) end
@@ -300,7 +305,8 @@ local team = {}  -- userId -> index (only bots get an index; others ignored)
 local HttpService = game:GetService("HttpService")
 local TeleportService = game:GetService("TeleportService")
 local teamLeader = nil
-local coordination = { url = "", token = "", status = "Not connected", ready = false }
+local coordination = { url = "", token = "", status = "Not connected", ready = false,
+    publicJob = publicFallbackJob, deniedServer = publicDeniedServer }
 local coordinationFile = "robloxlua-team-config.json"
 local teamEnv = type(getgenv) == "function" and getgenv() or _G
 coordination.waitForTeam = teamEnv.WipPreviousJob ~= nil
@@ -448,6 +454,8 @@ local function startCoordination()
             local reason = (tostring(result) .. " " .. tostring(message)):lower()
             if coordination.attemptedPrivate and (reason:find("unauthorized", 1, true) or reason:find("permission", 1, true) or reason:find("not authorized", 1, true)) then
                 coordination.deniedServer = coordination.attemptedPrivate
+                publicDeniedServer = coordination.deniedServer
+                saveSettings()
             end
             coordination.joinStatus = "Join failed: " .. tostring(result) .. " " .. tostring(message)
             warn("[WIP team] Join failed: " .. tostring(result) .. " " .. tostring(message))
@@ -561,6 +569,10 @@ local function startCoordination()
                                     end
                                 end
                                 target = LocalPlayer.UserId == remoteLeader and coordination.publicJob or (leader and leader.debug and leader.debug.publicJob)
+                                if LocalPlayer.UserId == remoteLeader and target and publicFallbackJob ~= target then
+                                    publicFallbackJob = target
+                                    saveSettings()
+                                end
                                 coordination.routeStatus = target and "Public fallback selected" or "Waiting for an available public server"
                             elseif selected.job_conflict then
                                 coordination.routeStatus = "Conflicting private instance reports; waiting for sync"
@@ -1591,6 +1603,8 @@ local function initControls()
     publicButton.Parent = panel
     publicButton.MouseButton1Click:Connect(function()
         usePublicEnabled = not usePublicEnabled
+        publicFallbackJob, publicDeniedServer = nil, nil
+        coordination.publicJob, coordination.deniedServer = nil, nil
         saveSettings()
         updateStatus()
     end)
@@ -1603,6 +1617,7 @@ local function initControls()
         privateTestEnabled = not privateTestEnabled
         coordination.launchPrivate = nil
         coordination.deniedServer = nil
+        publicDeniedServer = nil
         saveSettings()
         updateStatus()
     end)
@@ -1616,12 +1631,15 @@ local function initControls()
             privateTestEnabled = not privateTestEnabled
             coordination.launchPrivate = nil
             coordination.deniedServer = nil
+            publicDeniedServer = nil
             saveSettings()
             updateStatus()
             return
         end
         if input.KeyCode == Enum.KeyCode.P then
             usePublicEnabled = not usePublicEnabled
+            publicFallbackJob, publicDeniedServer = nil, nil
+            coordination.publicJob, coordination.deniedServer = nil, nil
             saveSettings()
             updateStatus()
             return
