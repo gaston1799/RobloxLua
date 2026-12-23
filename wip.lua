@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.2"
+local WIP_VERSION = "0.7.3"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -1268,6 +1268,28 @@ local function pathCrossesCircle(from, target)
     return false
 end
 
+-- My assigned enemy, preferring one whose straight path from pos does not cross
+-- a dangerous circle. When the current target is behind a circle the bot switches
+-- to an enemy outside the area instead of waiting for the circle to clear.
+local function myEnemyFrom(pos)
+    local clear, blocked = {}, {}
+    for _, e in ipairs(scanEnemies()) do
+        if isAlive(e) then
+            local ep = pos and getEnemyPos(e)
+            if ep and pathCrossesCircle(pos, ep) then
+                blocked[#blocked + 1] = e
+            else
+                clear[#clear + 1] = e
+            end
+        end
+    end
+    if #clear > 0 then
+        return pickMine(clear, function(e) return e.model.Name end, "enemy", function(e) return e.model end)
+    end
+    return pickMine(blocked, function(e) return e.model.Name end, "enemy", function(e) return e.model end)
+end
+-- END ENEMY SAFE TARGET
+
 -- ===== GOAL DECISION =====
 
 -- Returns a goal table or nil:
@@ -1334,8 +1356,8 @@ local function decideGoal(pos, humanoid)
         if pp then return { kind = "proximity", pos = pp, prompt = prox } end
     end
 
-    -- 4) chase my assigned enemy (walk in arrow direction)
-    if myEnemy() then
+    -- 4) chase my assigned enemy, preferring a target outside dangerous circles
+    if myEnemyFrom(pos) then
         local dir, danger = computeBestDirection(pos)
         if dir then
             return { kind = "chase", pos = pos + dir * CFG.walkStep, dir = dir, danger = danger }
@@ -1352,6 +1374,22 @@ local function decideGoal(pos, humanoid)
     end
 
     return nil
+end
+
+-- A goal whose path runs through a dangerous circle must not leave the bot frozen
+-- in place (the old dodge_wait behaviour): pick an enemy outside the area if one
+-- exists, and only wait when every option is blocked.
+local function avoidBlockedGoal(goal, rootPos, origin)
+    if not goal or goal.kind == "dodge" or not rootPos then return goal end
+    if not pathCrossesCircle(rootPos, goal.pos) then return goal end
+    if goal.kind ~= "chase" and origin and myEnemyFrom(rootPos) then
+        local dir, danger = computeBestDirection(origin)
+        if dir then
+            local chase = { kind = "chase", pos = origin + dir * CFG.walkStep, dir = dir, danger = danger }
+            if not pathCrossesCircle(rootPos, chase.pos) then return chase end
+        end
+    end
+    return { kind = "dodge_wait", pos = rootPos }
 end
 
 local function goalDirection(pos, goal)
@@ -2294,9 +2332,7 @@ local function step(dt)
     else
         currentGoal = nil
     end
-    if currentGoal and currentGoal.kind ~= "dodge" and root and pathCrossesCircle(root.Position, currentGoal.pos) then
-        currentGoal = { kind = "dodge_wait", pos = root.Position }
-    end
+    currentGoal = avoidBlockedGoal(currentGoal, root and root.Position, origin)
     coordination.phase = currentGoal and currentGoal.kind or (followEnabled and "idle: no target" or "idle: follow off")
 
     -- keep the weapon touch watcher armed only while chasing a weapon
@@ -2306,8 +2342,9 @@ local function step(dt)
         disarmWeaponTouch()
     end
 
-    -- attack my assigned enemy when in melee range (skip while dodging)
-    if not (currentGoal and (currentGoal.kind == "dodge" or currentGoal.kind == "dodge_wait")) then
+    -- attack my assigned enemy when in melee range (skip while escaping a circle;
+    -- a dodge_wait is already outside the circle, so keep fighting from there)
+    if not (currentGoal and currentGoal.kind == "dodge") then
         doAttack(myEnemy(), root)
     end
 
@@ -2316,7 +2353,8 @@ local function step(dt)
     local enemyPos = enemy and getEnemyPos(enemy) or nil
     local clickTargetInRange = aimClickEnabled and root and enemyPos
         and (enemyPos - root.Position).Magnitude <= CFG.clickRange
-    local aimTarget = clickTargetInRange and enemyPos or (currentGoal and currentGoal.pos or nil)
+    local aimTarget = clickTargetInRange and enemyPos
+        or (currentGoal and currentGoal.kind ~= "dodge_wait" and currentGoal.pos or nil)
     if not aimTarget and enemy then
         aimTarget = getEnemyPos(enemy)
     end
@@ -2327,7 +2365,7 @@ local function step(dt)
     end
 
     -- mouse click enemies (toggle)
-    if clickTargetInRange and not (currentGoal and (currentGoal.kind == "dodge" or currentGoal.kind == "dodge_wait")) then
+    if clickTargetInRange and not (currentGoal and currentGoal.kind == "dodge") then
             local now = os.clock()
             if now - lastClick >= CFG.clickInterval then
                 lastClick = now
