@@ -30,6 +30,10 @@ local source = [====[--[[
       [ ] Pickup labeling    — map pickup names -> meaning (you label them)
 ]]
 
+-- Shown in the status bar and Team panel so you can see which build is running.
+-- Bump this on every published change to wip.lua.
+local WIP_VERSION = "0.7.0"
+
 -- ===== CONFIG =====
 local CFG = {
     walkSpeed = 30,          -- measured normal speed; restore on change and respawn
@@ -973,7 +977,7 @@ local function buildTeamUI()
     action(397, "Show shared private servers", function() task.spawn(showPrivateServers) end)
     joinRosterButton = action(429, "Add this account [N]", requestRosterJoin)
     local info = Instance.new("TextLabel")
-    info.Size = UDim2.new(1, -10, 0, 65)
+    info.Size = UDim2.new(1, -10, 0, 80)
     info.Position = UDim2.new(0, 5, 0, 328)
     info.BackgroundTransparency = 1
     info.TextColor3 = Color3.new(1, 1, 1)
@@ -986,7 +990,8 @@ local function buildTeamUI()
     spawn(function()
         local lastRefresh = os.clock()
         while gui.Parent do
-            info.Text = "Team: " .. coordination.status .. (coordination.editing and " (unsaved roster)" or "")
+            info.Text = "WIP v" .. WIP_VERSION .. (coordination.revision and (" rev " .. coordination.revision) or "")
+                .. "\nTeam: " .. coordination.status .. (coordination.editing and " (unsaved roster)" or "")
                 .. (coordination.publishStatus and ("\n" .. coordination.publishStatus) or "")
                 .. (coordination.routeStatus and ("\n" .. coordination.routeStatus) or "")
                 .. (coordination.joinStatus and ("\n" .. coordination.joinStatus) or "")
@@ -1606,6 +1611,8 @@ local function updateStatus()
         statusLabel.Text = "[" .. CFG.keyToggleMaster.Name .. "] Bot: " .. (botEnabled and "ON" or "OFF")
             .. "   [" .. CFG.keyToggleFollow.Name .. "] Follow: " .. (followEnabled and "ON" or "OFF")
             .. "   [" .. CFG.keyToggleAim.Name .. "] Aim: " .. (aimClickEnabled and "ON" or "OFF")
+            .. "   WIP v" .. WIP_VERSION
+            .. (coordination.revision and (" rev " .. coordination.revision) or "")
     end
     if clickButton then
         clickButton.Text = "[" .. CFG.keyToggleAim.Name .. "] Item click: " .. (aimClickEnabled and "ON" or "OFF")
@@ -2419,6 +2426,10 @@ local function startUpdater()
                     coordination.updaterStatus = "check failed: " .. tostring(apiErr or "invalid revision")
                 elseif sha == lastCheckedRevision or sha == lifecycleEnv.WipRejectedRevision then
                     coordination.updaterStatus = sha == lifecycleEnv.WipRejectedRevision and "update failed; awaiting a new revision" or "up to date"
+                    if sha ~= lifecycleEnv.WipRejectedRevision then
+                        coordination.revision = sha:sub(1, 8)
+                        updateStatus()
+                    end
                 elseif type(readfile) ~= "function" or type(writefile) ~= "function" then
                     coordination.updaterStatus = "readfile/writefile unavailable"
                 else
@@ -2430,7 +2441,11 @@ local function startUpdater()
                         coordination.updaterStatus = "download failed: " .. tostring(sourceErr)
                     elseif not chunk then
                         coordination.updaterStatus = reason == "unchanged" and "up to date" or tostring(reason)
-                        if reason == "unchanged" then lastCheckedRevision = sha end
+                        if reason == "unchanged" then
+                            lastCheckedRevision = sha
+                            coordination.revision = sha:sub(1, 8)
+                            updateStatus()
+                        end
                     elseif autoUpdateEnabled and lifecycleEnv.WipStop == stopWip then
                         local oldOk, oldChunk = pcall(loadstring, previous)
                         if not oldOk or type(oldChunk) ~= "function" then
