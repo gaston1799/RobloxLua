@@ -1,9 +1,9 @@
 from pathlib import Path
 import subprocess,tempfile
 s=Path('wip.lua').read_text(encoding='utf-8')
-a=s.index('                            elseif fallback then')
-b=s.index('                            elseif selected.job_conflict then',a)
-body=s[a:b].replace('elseif fallback then','if fallback then',1)+'                            end\n'
+a=s.index('                                if allowPublic then')
+b=s.index('                                elseif not data or not data.complete then',a)
+body=s[a:b].replace('if allowPublic then','if fallback then',1)+'                            end\n'
 pre=r'''
 local function run(existing)
  local fallback=true

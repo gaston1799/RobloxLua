@@ -521,68 +521,87 @@ local function startCoordination()
                         local lobby = game.PlaceId == 5712833750 and dungeonEntrancePart and isOutsideDungeon
                             and isOutsideDungeon(char and char:FindFirstChild("HumanoidRootPart"), dungeonEntrancePart())
                         if (autoDungeonEnabled or testing) and lobby and coordination.allPresent then
-                            if not coordination.privateChecked or os.clock() - coordination.privateChecked > 10 then
-                                coordination.privateData = teamRequest("GET", "/private-servers?place=5712833750")
-                                coordination.privateChecked = os.clock()
-                            end
-                            local data = coordination.privateData
-                            local selected = data and data.complete and data.servers and data.servers[1] or nil
-                            local denied = false
-                            if selected then
-                                for _, peer in pairs(state.presence or {}) do
-                                    if peer.debug and peer.debug.deniedServer == selected.id then denied = true end
+                            local leaderSettingsReady = LocalPlayer.UserId == remoteLeader
+                                or (leader and leader.debug and type(leader.debug.allowPublic) == "boolean")
+                            local allowPublic = LocalPlayer.UserId == remoteLeader and usePublicEnabled
+                                or (LocalPlayer.UserId ~= remoteLeader and leaderSettingsReady and leader.debug.allowPublic == true)
+                            coordination.usingPublic = not not allowPublic
+                            local data, selected, denied = nil, nil, false
+                            if leaderSettingsReady and not allowPublic then
+                                if not coordination.privateChecked or os.clock() - coordination.privateChecked > 10 then
+                                    coordination.privateData = teamRequest("GET", "/private-servers?place=5712833750")
+                                    coordination.privateChecked = os.clock()
+                                end
+                                data = coordination.privateData
+                                selected = data and data.complete and data.servers and data.servers[1] or nil
+                                if selected then
+                                    for _, peer in pairs(state.presence or {}) do
+                                        if peer.debug and peer.debug.deniedServer == selected.id then denied = true end
+                                    end
                                 end
                             end
-                            local allowPublic = not testing and leader and leader.debug and leader.debug.allowPublic == true
-                            local fallback = data and data.complete and (not selected or denied) and allowPublic
                             local target, targetPrivate
-                            if not data or not data.complete then
-                                coordination.routeStatus = "Waiting for private-server reports from every bot"
-                            elseif denied and testing and LocalPlayer.UserId == remoteLeader then
-                                -- Joining by running JobId can be rejected even when the
-                                -- browser account can enter with its private-server access.
-                                coordination.launchPrivate = selected.id
-                                coordination.routeStatus = "Direct private join failed; trying leader browser"
-                            elseif denied and not allowPublic then
-                                coordination.routeStatus = "Direct private join rejected; check server access"
-                            elseif not selected and not allowPublic then
-                                coordination.routeStatus = "No shared private server; Use public is off"
-                            elseif fallback then
-                                if LocalPlayer.UserId == remoteLeader and not coordination.publicJob then
-                                    local requestFn = request or http_request or (syn and syn.request)
-                                    local ok, res = pcall(function()
-                                        return requestFn({ Url = "https://games.roblox.com/v1/games/5712833750/servers/Public?sortOrder=Asc&limit=100", Method = "GET" })
-                                    end)
-                                    if ok and type(res) == "table" and (res.StatusCode or res.Status) == 200 then
-                                        local decoded, response = pcall(function() return HttpService:JSONDecode(res.Body) end)
-                                        if decoded and type(response) == "table" then
-                                            local count = 0
-                                            for _ in pairs(received) do count = count + 1 end
-                                            for _, server in ipairs(response.data or {}) do
-                                                if type(server.id) == "string" and type(server.playing) == "number" and type(server.maxPlayers) == "number"
-                                                    and server.maxPlayers - server.playing >= count then
-                                                    coordination.publicJob = server.id
-                                                    break
+                            if not leaderSettingsReady then
+                                coordination.routeStatus = "Waiting for leader server settings"
+                            else
+                                if allowPublic then
+                                    if LocalPlayer.UserId == remoteLeader and not coordination.publicJob
+                                        and (not coordination.nextPublicCheck or os.clock() >= coordination.nextPublicCheck) then
+                                        coordination.nextPublicCheck = os.clock() + 30
+                                        local requestFn = request or http_request or (syn and syn.request)
+                                        local ok, res = pcall(function()
+                                            return requestFn({ Url = "https://games.roblox.com/v1/games/5712833750/servers/Public?sortOrder=Asc&limit=100", Method = "GET" })
+                                        end)
+                                        if ok and type(res) == "table" and (res.StatusCode or res.Status) == 429 then
+                                            coordination.publicListStatus = "Public server list rate limited; retrying"
+                                        elseif not ok or type(res) ~= "table" or (res.StatusCode or res.Status) ~= 200 then
+                                            coordination.publicListStatus = "Public server list unavailable; retrying"
+                                        elseif (res.StatusCode or res.Status) == 200 then
+                                            coordination.publicListStatus = "No public server with enough room; retrying"
+                                            local decoded, response = pcall(function() return HttpService:JSONDecode(res.Body) end)
+                                            if decoded and type(response) == "table" then
+                                                local count = 0
+                                                for _ in pairs(received) do count = count + 1 end
+                                                for _, server in ipairs(response.data or {}) do
+                                                    if type(server.id) == "string" and type(server.playing) == "number" and type(server.maxPlayers) == "number"
+                                                        and server.maxPlayers - server.playing >= count then
+                                                        coordination.publicJob = server.id
+                                                        break
+                                                    end
                                                 end
                                             end
                                         end
                                     end
+                                    if LocalPlayer.UserId == remoteLeader then
+                                        target = coordination.publicJob
+                                    else
+                                        target = leader and leader.debug and leader.debug.publicJob
+                                    end
+                                    if LocalPlayer.UserId == remoteLeader and target and publicFallbackJob ~= target then
+                                        publicFallbackJob = target
+                                        saveSettings()
+                                    end
+                                    coordination.routeStatus = target and "Public server selected"
+                                        or (LocalPlayer.UserId == remoteLeader and coordination.publicListStatus or "Waiting for leader to select a public server")
+                                elseif not data or not data.complete then
+                                    coordination.routeStatus = "Waiting for private-server reports from every bot"
+                                elseif denied and testing and LocalPlayer.UserId == remoteLeader then
+                                    coordination.launchPrivate = selected.id
+                                    coordination.routeStatus = "Direct private join failed; trying leader browser"
+                                elseif denied then
+                                    coordination.routeStatus = "Direct private join rejected; check server access"
+                                elseif not selected then
+                                    coordination.routeStatus = "No shared private server; Use public is off"
+                                elseif selected.job_conflict then
+                                    coordination.routeStatus = "Conflicting private instance reports; waiting for sync"
+                                elseif not selected.job_id then
+                                    if testing and LocalPlayer.UserId == remoteLeader then coordination.launchPrivate = selected.id end
+                                    coordination.routeStatus = "Waiting for leader browser to start private server"
+                                else
+                                    target, targetPrivate = selected.job_id, selected.id
+                                    coordination.publicJob = nil
+                                    coordination.routeStatus = "Preferred private server: " .. tostring(selected.name)
                                 end
-                                target = LocalPlayer.UserId == remoteLeader and coordination.publicJob or (leader and leader.debug and leader.debug.publicJob)
-                                if LocalPlayer.UserId == remoteLeader and target and publicFallbackJob ~= target then
-                                    publicFallbackJob = target
-                                    saveSettings()
-                                end
-                                coordination.routeStatus = target and "Public fallback selected" or "Waiting for an available public server"
-                            elseif selected.job_conflict then
-                                coordination.routeStatus = "Conflicting private instance reports; waiting for sync"
-                            elseif not selected.job_id then
-                                if testing and LocalPlayer.UserId == remoteLeader then coordination.launchPrivate = selected.id end
-                                coordination.routeStatus = "Waiting for leader browser to start private server"
-                            else
-                                target, targetPrivate = selected.job_id, selected.id
-                                coordination.publicJob = nil
-                                coordination.routeStatus = "Preferred private server: " .. tostring(selected.name)
                             end
                             coordination.routeJob = target
                             if target and target ~= game.JobId and heartbeat and loaded then
@@ -2013,8 +2032,9 @@ local function moveToDungeonPad(root, humanoid, pad, dt)
         return
     end
     jumpWhileWaitingAtPad(root, humanoid, pad)
-    if game.PlaceId == 5712833750 and (not coordination.allPresent or not coordination.privateChecked
-        or os.clock() - coordination.privateChecked > 20 or coordination.routeJob ~= game.JobId) then
+    if game.PlaceId == 5712833750 and (not coordination.allPresent
+        or (not coordination.usingPublic and (not coordination.privateChecked or os.clock() - coordination.privateChecked > 20))
+        or coordination.routeJob ~= game.JobId) then
         coordination.dungeonStatus = coordination.routeStatus or "Waiting for server selection"
         pauseMovement(humanoid, root)
         return
