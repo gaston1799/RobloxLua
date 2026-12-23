@@ -89,13 +89,15 @@ handler_post = r'''
 coordination = { attemptedPrivate = '42', attemptedJob = 'job-1' }
 reportTeleportFailure('GameNotFound', 'Server is no longer available')
 assert(coordination.deadJobs['job-1'] ~= nil)
+assert(coordination.failedPublicJobs == nil)
 assert(coordination.joinStatus:find('Join failed', 1, true) ~= nil)
 assert(#warns == 1)
 
--- the same message on a public job: the leader drops its cached public selection
+-- the same failure on a public job: the leader drops its cached public selection
 coordination = { attemptedPrivate = nil, attemptedJob = 'pub-1', publicJob = 'pub-1' }
 reportTeleportFailure('GameClosed', 'Game is closed')
-assert(coordination.deadJobs['pub-1'] ~= nil and coordination.publicJob == nil)
+assert(coordination.failedPublicJobs['pub-1'] ~= nil and coordination.publicJob == nil)
+assert(coordination.deadJobs == nil)
 assert(publicFallbackJob == nil and saved == 1)
 coordination = { attemptedPrivate = nil, attemptedJob = 'pub-2', publicJob = 'pub-2' }
 publicFallbackJob = 'pub-2'
@@ -105,21 +107,27 @@ assert(coordination.publicJob == nil and publicFallbackJob == nil and saved == 2
 LocalPlayer.UserId = 2
 coordination = { attemptedPrivate = nil, attemptedJob = 'pub-3', publicJob = 'pub-3' }
 reportTeleportFailure('GameClosed', 'Server is no longer available')
-assert(coordination.publicJob == 'pub-3')
+assert(coordination.publicJob == 'pub-3' and coordination.failedPublicJobs['pub-3'] ~= nil)
 LocalPlayer.UserId = 1
 
 -- permission failure still marks the private server as denied
 coordination = { attemptedPrivate = '42', attemptedJob = 'job-2' }
 reportTeleportFailure('Unauthorized', 'not authorized')
 assert(coordination.deniedServer == '42' and publicDeniedServer == '42')
-assert(coordination.deadJobs == nil or coordination.deadJobs['job-2'] == nil)
+assert(coordination.deadJobs == nil and coordination.failedPublicJobs == nil)
 
--- a full server is transient and must not be remembered as dead
+-- a full public server is remembered too, so the leader can pick another one
+-- (saved == 3 here: the permission failure above also saved its denied server)
 coordination = { attemptedPrivate = '42', attemptedJob = 'job-3', deadJobs = {}, publicJob = 'pub-4' }
 reportTeleportFailure('GameFull', 'Server is full')
-assert(coordination.deadJobs['job-3'] == nil and coordination.publicJob == 'pub-4')
+assert(coordination.deadJobs['job-3'] == nil and coordination.publicJob == 'pub-4' and saved == 3)
+coordination = { attemptedPrivate = nil, attemptedJob = 'pub-4', publicJob = 'pub-4' }
+publicFallbackJob = 'pub-4'
+reportTeleportFailure('GameFull', 'Server is full')
+assert(coordination.failedPublicJobs['pub-4'] ~= nil and coordination.publicJob == nil
+    and publicFallbackJob == nil and saved == 4)
 
-print('Join failure 771 marks the job dead; permission still marks the server denied')
+print('Join failure 771 marks the job dead; public failures drop the cached public job')
 '''
 
 with tempfile.TemporaryDirectory() as d:

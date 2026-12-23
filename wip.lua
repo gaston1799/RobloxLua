@@ -460,12 +460,18 @@ local function reportTeleportFailure(result, message)
         coordination.deniedServer = coordination.attemptedPrivate
         publicDeniedServer = coordination.deniedServer
         saveSettings()
-    elseif gone and coordination.attemptedJob then
+    elseif gone and coordination.attemptedPrivate and coordination.attemptedJob then
         -- 771 "Server is no longer available": the instance ended between extension syncs.
         -- Remember the dead job id so the selector stops re-teleporting to it every 30 s.
         coordination.deadJobs = coordination.deadJobs or {}
         coordination.deadJobs[coordination.attemptedJob] = os.clock()
-        if not coordination.attemptedPrivate and LocalPlayer.UserId == teamLeader then
+    end
+    if not coordination.attemptedPrivate and coordination.attemptedJob then
+        -- A public server that rejected the teleport (full, gone, ...) is not worth retrying:
+        -- remember it and let the leader select again (or stay in its current server).
+        coordination.failedPublicJobs = coordination.failedPublicJobs or {}
+        coordination.failedPublicJobs[coordination.attemptedJob] = os.clock()
+        if LocalPlayer.UserId == teamLeader then
             coordination.publicJob = nil
             publicFallbackJob = nil
             saveSettings()
@@ -592,25 +598,49 @@ local function startCoordination()
                                     if LocalPlayer.UserId == remoteLeader and not coordination.publicJob
                                         and (not coordination.nextPublicCheck or os.clock() >= coordination.nextPublicCheck) then
                                         coordination.nextPublicCheck = os.clock() + 30
-                                        local requestFn = request or http_request or (syn and syn.request)
-                                        local ok, res = pcall(function()
-                                            return requestFn({ Url = "https://games.roblox.com/v1/games/5712833750/servers/Public?sortOrder=Asc&limit=100", Method = "GET" })
-                                        end)
-                                        if ok and type(res) == "table" and (res.StatusCode or res.Status) == 429 then
-                                            coordination.publicListStatus = "Public server list rate limited; retrying"
-                                        elseif not ok or type(res) ~= "table" or (res.StatusCode or res.Status) ~= 200 then
-                                            coordination.publicListStatus = "Public server list unavailable; retrying"
-                                        elseif (res.StatusCode or res.Status) == 200 then
-                                            coordination.publicListStatus = "No public server with enough room; retrying"
-                                            local decoded, response = pcall(function() return HttpService:JSONDecode(res.Body) end)
-                                            if decoded and type(response) == "table" then
-                                                local count = 0
-                                                for _ in pairs(received) do count = count + 1 end
-                                                for _, server in ipairs(response.data or {}) do
-                                                    if type(server.id) == "string" and type(server.playing) == "number" and type(server.maxPlayers) == "number"
-                                                        and server.maxPlayers - server.playing >= count then
-                                                        coordination.publicJob = server.id
-                                                        break
+                                        -- Stay in the server the leader is already in unless it is a shared
+                                        -- private server: moving the team to another public server can fail
+                                        -- (full / gone) and leaves everyone paused there. Followers join the
+                                        -- leader's current job.
+                                        local currentIsPrivate = false
+                                        if game.JobId ~= "" then
+                                            local reports = teamRequest("GET", "/private-servers?place=5712833750")
+                                            if reports and reports.complete and type(reports.servers) == "table" then
+                                                for _, server in ipairs(reports.servers) do
+                                                    if server.job_id == game.JobId then currentIsPrivate = true break end
+                                                end
+                                            end
+                                        end
+                                        if game.JobId ~= "" and not currentIsPrivate then
+                                            coordination.publicJob = game.JobId
+                                            coordination.publicListStatus = "Using current public server"
+                                        else
+                                            local requestFn = request or http_request or (syn and syn.request)
+                                            local ok, res = pcall(function()
+                                                return requestFn({ Url = "https://games.roblox.com/v1/games/5712833750/servers/Public?sortOrder=Asc&limit=100", Method = "GET" })
+                                            end)
+                                            if ok and type(res) == "table" and (res.StatusCode or res.Status) == 429 then
+                                                coordination.publicListStatus = "Public server list rate limited; retrying"
+                                            elseif not ok or type(res) ~= "table" or (res.StatusCode or res.Status) ~= 200 then
+                                                coordination.publicListStatus = "Public server list unavailable; retrying"
+                                            elseif (res.StatusCode or res.Status) == 200 then
+                                                coordination.publicListStatus = "No public server with enough room; retrying"
+                                                local decoded, response = pcall(function() return HttpService:JSONDecode(res.Body) end)
+                                                if decoded and type(response) == "table" then
+                                                    local count = 0
+                                                    for _ in pairs(received) do count = count + 1 end
+                                                    local now = os.clock()
+                                                    coordination.failedPublicJobs = coordination.failedPublicJobs or {}
+                                                    for job, at in pairs(coordination.failedPublicJobs) do
+                                                        if now - at > 600 then coordination.failedPublicJobs[job] = nil end
+                                                    end
+                                                    for _, server in ipairs(response.data or {}) do
+                                                        if type(server.id) == "string" and type(server.playing) == "number" and type(server.maxPlayers) == "number"
+                                                            and server.maxPlayers - server.playing >= count
+                                                            and not coordination.failedPublicJobs[server.id] then
+                                                            coordination.publicJob = server.id
+                                                            break
+                                                        end
                                                     end
                                                 end
                                             end
@@ -662,7 +692,10 @@ local function startCoordination()
                                     coordination.attemptedJob = target
                                     coordination.joinStatus = "Joining " .. (targetPrivate and "preferred private server" or "public server")
                                     local ok, joinErr = pcall(function() TeleportService:TeleportToPlaceInstance(game.PlaceId, target, LocalPlayer) end)
-                                    if not ok then coordination.joinStatus = "Join failed: " .. tostring(joinErr) end
+                                    if not ok then
+                                        coordination.joinStatus = "Join failed: " .. tostring(joinErr)
+                                        reportTeleportFailure("Error", joinErr)
+                                    end
                                 end
                             elseif target == game.JobId then
                                 coordination.attemptedPrivate, coordination.attemptedJob = nil, nil
