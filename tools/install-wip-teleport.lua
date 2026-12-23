@@ -17,6 +17,7 @@ local source = [====[--[[
       [x] Map detection      — current map via DungeonCentre vs map centers
       [x] Proximity activate — walk to + activate ProximityPrompt objectives
       [x] Team sharding      — split targets between teammates (2+ bots)
+      [x] Sticky targets     — keep the current enemy/objective until it is gone
       [x] Team config UI     — click players to assign bot indices
       [x] Weapon buff skip   — don't re-grab weapons during the 22s buff
       [x] Master toggle      — [K] pause/resume the whole bot
@@ -33,7 +34,7 @@ local source = [====[--[[
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.1"
+local WIP_VERSION = "0.7.2"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -755,10 +756,26 @@ local function instanceKey(inst)
     return inst.Name
 end
 
-local function pickMine(list, keyFn)
+-- Sticky target assignment: keep the current target while it is still a valid
+-- candidate. The candidate list changes constantly (enemies die or spawn), and the
+-- old index-based pick (myIndex % #list) switched targets every time that happened.
+local stickyTargets = {}
+
+local function pickMine(list, keyFn, category, identityFn)
+    local current = category and stickyTargets[category] or nil
+    if current ~= nil then
+        for _, item in ipairs(list) do
+            if (identityFn and identityFn(item) or item) == current then return item end
+        end
+        stickyTargets[category] = nil
+    end
     if #list == 0 then return nil end
     table.sort(list, function(a, b) return keyFn(a) < keyFn(b) end)
-    return list[(getMyIndex() % #list) + 1]
+    local picked = list[(getMyIndex() % #list) + 1]
+    if category then
+        stickyTargets[category] = identityFn and identityFn(picked) or picked
+    end
+    return picked
 end
 
 local function myEnemy()
@@ -766,7 +783,7 @@ local function myEnemy()
     for _, e in ipairs(scanEnemies()) do
         if isAlive(e) then alive[#alive + 1] = e end
     end
-    return pickMine(alive, function(e) return e.model.Name end)
+    return pickMine(alive, function(e) return e.model.Name end, "enemy", function(e) return e.model end)
 end
 
 local failedPrompts = {}      -- prompt -> true (blacklisted until it clears)
@@ -779,7 +796,7 @@ local function myProximity()
             candidates[#candidates + 1] = p
         end
     end
-    return pickMine(candidates, instanceKey)
+    return pickMine(candidates, instanceKey, "proximity")
 end
 
 -- Mark a prompt "failed/blocked" if it was activated but didn't disappear.
@@ -809,7 +826,7 @@ local function myPickup(needleLower)
             matches[#matches + 1] = p
         end
     end
-    return pickMine(matches, instanceKey)
+    return pickMine(matches, instanceKey, "pickup:" .. needleLower)
 end
 
 local function getPlayerPos(player)
@@ -827,8 +844,7 @@ local function getFollowTarget()
         end
     end
     if #candidates == 0 then return nil end
-    if #candidates == 1 then return candidates[1] end
-    return pickMine(candidates, function(p) return tostring(p.UserId) end)
+    return pickMine(candidates, function(p) return tostring(p.UserId) end, "follow")
 end
 
 -- ===== TEAM CONFIG UI =====
