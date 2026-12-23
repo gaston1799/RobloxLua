@@ -27,11 +27,12 @@
       [x] Prox prerequisite  — skip a prompt that won't clear, try another
       [ ] Auto dungeon       — TODO: auto start/enter dungeons
       [ ] Pickup labeling    — map pickup names -> meaning (you label them)
+      [x] Anti-idle          — keeps Roblox from kicking after 20m without input
 ]]
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.0"
+local WIP_VERSION = "0.7.1"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -1593,6 +1594,48 @@ local function controlBot(humanoid, root)
         humanoid:MoveTo(root.Position)
     end
 end
+
+-- ===== ANTI-IDLE =====
+-- Roblox disconnects players that have been idle for 20 minutes. The bot moves with
+-- Humanoid:MoveTo and can wait on the dungeon pad without sending any client input,
+-- so reset the idle timer when the client reports Idled and nudge it every 10 minutes.
+local idleResetCount = 0
+local lastIdleReset = os.clock()
+local function resetIdleTimer()
+    lastIdleReset = os.clock()
+    local ok, virtualUser = pcall(function() return game:GetService("VirtualUser") end)
+    if ok and virtualUser then
+        if pcall(function() virtualUser:ClickButton2(Vector2.new()) end) then return true end
+        local cam = Workspace.CurrentCamera
+        if cam and pcall(function() virtualUser:Button2Down(Vector2.new(0, 0), cam.CFrame) end) then
+            task.delay(0.5, function()
+                pcall(function() virtualUser:Button2Up(Vector2.new(0, 0), cam.CFrame) end)
+            end)
+            return true
+        end
+    end
+    -- Last resort for executors that restrict VirtualUser: a tiny native mouse move.
+    local moveRel = mousemoverel or (type(getgenv) == "function" and getgenv().mousemoverel) or nil
+    if type(moveRel) == "function" then
+        pcall(moveRel, 1, 0)
+        pcall(moveRel, -1, 0)
+        return true
+    end
+    return false
+end
+track(LocalPlayer.Idled:Connect(function()
+    idleResetCount = idleResetCount + 1
+    local reset = resetIdleTimer()
+    print("[WIP] Idle reset #" .. tostring(idleResetCount) .. ": " .. (reset and "sent virtual input" or "no input method available"))
+end))
+task.spawn(function()
+    while updaterActive do
+        task.wait(30)
+        if botEnabled and os.clock() - lastIdleReset >= 600 then
+            resetIdleTimer()
+        end
+    end
+end)
 
 -- ===== CONTROLS (keybinds + status) =====
 
