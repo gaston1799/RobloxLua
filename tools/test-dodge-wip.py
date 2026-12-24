@@ -11,7 +11,7 @@ logic = source[start:end]
 prelude = r'''
 local now = 0
 local os = { clock = function() return now end }
-local CFG = { dodgeCooldownSeconds = 5, dodgeMargin = 3, dodgeGhostSeconds = 3 }
+local CFG = { dodgeCooldownSeconds = 3, dodgeMargin = 3 }
 local vecmeta = {}
 function vecmeta.__index(v, k)
     if k == "Magnitude" then return math.sqrt(v.X*v.X + v.Y*v.Y + v.Z*v.Z) end
@@ -103,10 +103,8 @@ now = 2; part:set("Transparency", 1)
 assert(#circleGhosts == 1 and circleGhosts[1].pos.X == 1, "hidden circle should retain its latest position")
 now = 4.9; getDodgeGoal(left)
 assert(pathCrossesCircle(left, right), "retained circle should block before the cooldown ends")
-now = 6.9; getDodgeGoal(left)
-assert(pathCrossesCircle(left, right), "retained circle should still block until dodgeCooldownSeconds")
-now = 7.1; getDodgeGoal(left)
-assert(not pathCrossesCircle(left, right), "retained circle should expire after the cooldown")
+now = 5.1; getDodgeGoal(left)
+assert(not pathCrossesCircle(left, right), "retained circle should expire after the 3s cooldown")
 
 -- showing it again makes it active again
 now = 8; part:set("Transparency", 0)

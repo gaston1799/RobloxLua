@@ -11,6 +11,10 @@ enemy_a = s.index('local function myEnemyFrom(pos)')
 enemy_b = s.index('-- END ENEMY SAFE TARGET', enemy_a)
 enemy_section = s[enemy_a:enemy_b]
 
+flee_a = s.index('local function getFleeGoal(pos, target)')
+flee_b = s.index('-- END FLEE GOAL', flee_a)
+flee_section = s[flee_a:flee_b]
+
 goal_a = s.index('local function avoidBlockedGoal(goal, rootPos, origin)')
 goal_b = s.index('local function goalDirection(pos, goal)', goal_a)
 goal_section = s[goal_a:goal_b]
@@ -19,14 +23,24 @@ pre = r'''
 local myIndex = 0
 local function getMyIndex() return myIndex end
 local Vector3 = {}
-Vector3.__index = Vector3
+Vector3.__index = function(v, k)
+    if k == "Magnitude" then return math.sqrt(v.X * v.X + v.Y * v.Y + v.Z * v.Z) end
+    if k == "Unit" then
+        local m = math.sqrt(v.X * v.X + v.Y * v.Y + v.Z * v.Z)
+        if m < 1e-12 then return Vector3.new(0, 0, 0) end
+        return Vector3.new(v.X / m, v.Y / m, v.Z / m)
+    end
+    return nil
+end
 function Vector3.new(x, y, z) return setmetatable({ X = x or 0, Y = y or 0, Z = z or 0 }, Vector3) end
 function Vector3.__add(a, b) return Vector3.new(a.X + b.X, a.Y + b.Y, a.Z + b.Z) end
 function Vector3.__mul(a, b)
     if type(a) == "number" then return Vector3.new(a * b.X, a * b.Y, a * b.Z) end
     return Vector3.new(a.X * b, a.Y * b, a.Z * b)
 end
-local CFG = { walkStep = 15 }
+local CFG = { walkStep = 15, dodgeMargin = 3 }
+local circleActive = {}
+local circleGhosts = {}
 local blocked = {}
 local function pathCrossesCircle(from, target) return blocked[target] == true end
 local enemies = {}
@@ -77,18 +91,42 @@ blocked[blockedPos] = true
 local potionGoal = { kind = "potion", pos = blockedPos }
 local switched = avoidBlockedGoal(potionGoal, rootPos, origin)
 assert(switched.kind == "chase" and switched.dir ~= nil, "blocked pickup should switch to a chase")
--- a blocked chase with no clear option falls back to waiting at the current spot
+-- a blocked chase with a blocking circle steers around the circle (angle math)
 local blockedChase = { kind = "chase", pos = blockedPos, dir = Vector3.new(1, 0, 0) }
+circleActive = { { pos = Vector3.new(4.5, 0, 0), radius = 2 } }
+local fled = avoidBlockedGoal(blockedChase, rootPos, origin)
+assert(fled.kind == "dodge", "blocked chase must steer around the circle")
+-- centre (4.5, 0), R = 2 + 3 + 1 = 6, from angle pi, +60 deg step: (5 - 3, -5.196)
+assert(math.abs(fled.pos.X - 1.5) < 1e-4 and math.abs(fled.pos.Z + 5.196152) < 1e-4,
+    "waypoint must sit one angular step around the safe ring")
+-- a target outside the circle goes around the shorter side
+circleActive = { { pos = Vector3.new(0, 0, 0), radius = 2 } }
+local around = getFleeGoal(Vector3.new(-10, 0, 0), Vector3.new(10, 0, 3))
+assert(around ~= nil and around.kind == "dodge")
+assert(math.abs(around.pos.X + 3) < 1e-4 and math.abs(around.pos.Z - 5.196152) < 1e-4,
+    "must take the shorter angular side toward the target")
+local aroundOther = getFleeGoal(Vector3.new(-10, 0, 0), Vector3.new(10, 0, -3))
+assert(math.abs(aroundOther.pos.X + 3) < 1e-4 and math.abs(aroundOther.pos.Z + 5.196152) < 1e-4)
+-- the same works for a ghost circle (cooldown tail)
+circleActive = {}
+circleGhosts = { { pos = Vector3.new(4.5, 0, 0), radius = 2, goneAt = 0 } }
+local fledGhost = avoidBlockedGoal(blockedChase, rootPos, origin)
+assert(fledGhost.kind == "dodge")
+assert(math.abs(fledGhost.pos.X - 1.5) < 1e-4 and math.abs(fledGhost.pos.Z + 5.196152) < 1e-4)
+-- getFleeGoal is nil when the path misses the circle
+assert(getFleeGoal(Vector3.new(-10, 0, 0), Vector3.new(-20, 0, 0)) == nil)
+-- without any circle to flee from it still falls back to dodge_wait
+circleGhosts = {}
 local waiting = avoidBlockedGoal(blockedChase, rootPos, origin)
 assert(waiting.kind == "dodge_wait" and waiting.pos == rootPos)
 -- an active dodge is never replaced by a wait
 local dodgeGoal = { kind = "dodge", pos = blockedPos }
 assert(avoidBlockedGoal(dodgeGoal, rootPos, origin) == dodgeGoal)
 assert(avoidBlockedGoal(nil, rootPos, origin) == nil)
-print("Dodge targets pick enemies outside dangerous circles and only wait when blocked")
+print("Blocked goals switch enemy or flee like a dodge instead of waiting")
 '''
 
 with tempfile.TemporaryDirectory() as d:
     p = Path(d) / 'dodge-target.luau'
-    p.write_text(pre + pick_section + enemy_section + goal_section + post, encoding='utf-8')
+    p.write_text(pre + pick_section + enemy_section + flee_section + goal_section + post, encoding='utf-8')
     subprocess.run(['luau', str(p)], check=True)

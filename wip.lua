@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.8"
+local WIP_VERSION = "0.7.9"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -80,7 +80,7 @@ local CFG = {
     clickRange = 5,           -- studs; click enemies within this range
     clickInterval = 0.15,     -- seconds between clicks
     dodgeMargin = 3,          -- extra studs beyond the circle radius to keep
-    dodgeCooldownSeconds = 5, -- same assumed cooldown for every circle hazard: stay out this long after it was last seen
+    dodgeCooldownSeconds = 3, -- same assumed cooldown for every circle hazard: stay out this long after it was last seen
 }
 
 -- ===== SERVICES =====
@@ -1466,6 +1466,52 @@ local function myEnemyFrom(pos)
 end
 -- END ENEMY SAFE TARGET
 
+-- Steering waypoint around the circle that blocks the straight path from pos to
+-- target: advance along the circle's safe ring by one step in the shorter
+-- angular direction toward the target side (angle math), instead of standing
+-- still. Returns nil when the path is clear.
+local function getFleeGoal(pos, target)
+    local ax, az = pos.X, pos.Z
+    local dx, dz = target.X - ax, target.Z - az
+    local lengthSquared = dx * dx + dz * dz
+    local best, bestDist = nil, math.huge
+    local function consider(info)
+        local cx, cz = info.pos.X - ax, info.pos.Z - az
+        local t = lengthSquared > 0 and math.clamp((cx * dx + cz * dz) / lengthSquared, 0, 1) or 0
+        local x, z = cx - t * dx, cz - t * dz
+        local radius = (info.maxRadius or info.radius) + CFG.dodgeMargin
+        local d2 = x * x + z * z
+        if d2 < radius * radius and d2 < bestDist then
+            bestDist = d2
+            best = info
+        end
+    end
+    for _, info in pairs(circleActive) do consider(info) end
+    for _, g in ipairs(circleGhosts) do consider(g) end
+    if not best then return nil end
+
+    local cx, cz = best.pos.X, best.pos.Z
+    local R = (best.maxRadius or best.radius) + CFG.dodgeMargin + 1
+    local fromAngle = math.atan2(pos.Z - cz, pos.X - cx)
+    local toAngle = math.atan2(target.Z - cz, target.X - cx)
+    local tx, tz = target.X - cx, target.Z - cz
+    local targetDist = math.sqrt(tx * tx + tz * tz)
+    local delta = toAngle - fromAngle
+    while delta > math.pi do delta -= 2 * math.pi end
+    while delta < -math.pi do delta += 2 * math.pi end
+    -- go around the short way; if the target itself is inside the ring keep
+    -- orbiting in one direction instead of flipping sides every frame
+    local dir = targetDist < R and 1 or (delta >= 0 and 1 or -1)
+    local chord = math.min(CFG.walkStep, R)
+    local step = math.min(math.pi / 3, 2 * math.asin(math.min(1, chord / (2 * R))))
+    local a = fromAngle + dir * step
+    return {
+        kind = "dodge",
+        pos = Vector3.new(cx + math.cos(a) * R, pos.Y, cz + math.sin(a) * R),
+    }
+end
+-- END FLEE GOAL
+
 -- ===== GOAL DECISION =====
 
 -- Returns a goal table or nil:
@@ -1559,8 +1605,9 @@ local function decideGoal(pos, humanoid)
 end
 
 -- A goal whose path runs through a dangerous circle must not leave the bot frozen
--- in place (the old dodge_wait behaviour): pick an enemy outside the area if one
--- exists, and only wait when every option is blocked.
+-- in place: pick an enemy outside the area if one exists, otherwise flee away
+-- from the blocking circle like a dodge (dodge_wait is only a last resort when
+-- even the flee direction cannot be computed).
 local function avoidBlockedGoal(goal, rootPos, origin)
     if not goal or goal.kind == "dodge" or not rootPos then return goal end
     if not pathCrossesCircle(rootPos, goal.pos) then return goal end
@@ -1571,7 +1618,7 @@ local function avoidBlockedGoal(goal, rootPos, origin)
             if not pathCrossesCircle(rootPos, chase.pos) then return chase end
         end
     end
-    return { kind = "dodge_wait", pos = rootPos }
+    return getFleeGoal(rootPos, goal.pos) or { kind = "dodge_wait", pos = rootPos }
 end
 
 local function goalDirection(pos, goal)
