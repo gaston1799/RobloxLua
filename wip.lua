@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.29"
+local WIP_VERSION = "0.7.30"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -2787,6 +2787,8 @@ local Skill = {
     rows = nil, aoeRows = nil, byName = nil, nextByName = {},
     channel = nil, channelUntil = 0, equipAt = 0,
     cursorBias = nil, calibWant = nil,
+    petLoaded = false, petQuery = false, petRemote = false, petList = false,
+    petOwned = nil, petEquipped = nil, petSkillOnly = nil, petAt = 0, petTryAt = 0,
 }
 
 function Skill.load()
@@ -2986,10 +2988,97 @@ function Skill.topDownCam(cam, root, ground)
     cam.CFrame = CFrame.lookAt(origin, ground)
 end
 
+-- ===== PETS (auto equip the best owned pet) =====
+-- Pets carry a SkillKey (PetList.Pets[pet].SkillKey, filled in from the second
+-- table in PetList); equipping a pet is what gives the toolbar SkillTool.
+-- PetMenuClient reads SkillPets.Query:InvokeServer() -> {owned = {pet=true},
+-- equipped, skillOnly} and equips with
+-- SkillPets.Remote:FireServer({action = "equip", pet = pet, skillOnly = bool});
+-- the equipped pet is also LocalPlayer:GetAttribute("Pet").
+function Skill.pets()
+    if Skill.petLoaded then return Skill.petQuery or nil, Skill.petRemote or nil, Skill.petList or nil end
+    Skill.petLoaded = true
+    local ok, res = pcall(function()
+        local rs = game:GetService("ReplicatedStorage")
+        local sp = rs:FindFirstChild("SkillPets")
+        if not sp then return nil end
+        local q = sp:FindFirstChild("Query")
+        local r = sp:FindFirstChild("Remote")
+        local list = sp:FindFirstChild("PetList")
+        local pets = nil
+        if list then
+            local okL, pl = pcall(function() return require(list) end)
+            if okL and type(pl) == "table" and type(pl.Pets) == "table" then pets = pl.Pets end
+        end
+        return { q = q, r = r, pets = pets }
+    end)
+    if ok and type(res) == "table" then
+        Skill.petQuery = res.q or false
+        Skill.petRemote = res.r or false
+        Skill.petList = res.pets or false
+    else
+        Skill.petQuery, Skill.petRemote, Skill.petList = false, false, false
+    end
+    return Skill.petQuery or nil, Skill.petRemote or nil, Skill.petList or nil
+end
+
+function Skill.refreshPets()
+    local now = os.clock()
+    if now - (Skill.petAt or 0) < 5 then return end
+    Skill.petAt = now
+    local q = Skill.pets()
+    if not q then return end
+    local ok, res = pcall(function() return q:InvokeServer() end)
+    if ok and type(res) == "table" then
+        Skill.petOwned = type(res.owned) == "table" and res.owned or {}
+        Skill.petEquipped = type(res.equipped) == "string" and res.equipped or ""
+        Skill.petSkillOnly = res.skillOnly == true
+    end
+end
+
+-- best owned pet: its skill (SkillKey) ranked best for the situation
+function Skill.bestPet(aoeWanted)
+    if type(Skill.petOwned) ~= "table" or type(Skill.petList) ~= "table" then return nil end
+    local best, bestScore = nil, -1
+    for pet, has in pairs(Skill.petOwned) do
+        if has == true and type(pet) == "string" then
+            local info = Skill.petList[pet]
+            local key = type(info) == "table" and info.SkillKey or nil
+            local row = key and Skill.byName and Skill.byName[key]
+            if row then
+                local score = row.dps or 0
+                if aoeWanted then score = (row.area or 0) + score end
+                if score > bestScore then best, bestScore = pet, score end
+            end
+        end
+    end
+    return best, bestScore
+end
+
+function Skill.ensurePet(aoeWanted)
+    Skill.refreshPets()
+    local best = Skill.bestPet(aoeWanted)
+    if not best then return end
+    local equipped = LocalPlayer:GetAttribute("Pet") or Skill.petEquipped or ""
+    if best == equipped then return end
+    local now = os.clock()
+    if now - (Skill.petTryAt or 0) < 2 then return end
+    local _, remote = Skill.pets()
+    if not remote then return end
+    Skill.petTryAt = now
+    local skillOnly = Skill.petSkillOnly == true
+    pcall(function() remote:FireServer({ action = "equip", pet = best, skillOnly = skillOnly }) end)
+    teamLog("pet", string.format("equip %s (was %s) skillOnly=%s", tostring(best), tostring(equipped), tostring(skillOnly)), 2)
+    Skill.petAt = 0
+end
+
 function Skill.tick(root, humanoid, char, enemy, enemyPos, nearEnemies)
     if not char or not humanoid then return end
     Skill.load()
     local now = os.clock()
+    local aoeWanted = (nearEnemies or 0) >= 2
+    -- auto equip the best pet (its SkillKey is the skill the toolbar Tool casts)
+    Skill.ensurePet(aoeWanted)
     -- an active channel (Beam/Cone) keeps the cursor on the enemy until it ends
     if Skill.channel then
         local def = Skill.def
@@ -3010,7 +3099,7 @@ function Skill.tick(root, humanoid, char, enemy, enemyPos, nearEnemies)
     if not enemy or not enemyPos or not root then return end
     local dx, dz = enemyPos.X - root.Position.X, enemyPos.Z - root.Position.Z
     local dist = math.sqrt(dx * dx + dz * dz)
-    local picked = Skill.pick(char, dist, (nearEnemies or 0) >= 2, now)
+    local picked = Skill.pick(char, dist, aoeWanted, now)
     if not picked then return end
     local tool, name, def = picked.tool, picked.name, picked.def
     if tool ~= Skill.tool or name ~= Skill.name then
