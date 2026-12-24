@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.3"
+local WIP_VERSION = "0.7.4"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -72,7 +72,9 @@ local CFG = {
     attackInterval = 0.03,    -- minimum pause between Q presses
     attackHold = 0.05,        -- timing verified with the Q test
     attackKey = 0x51, -- Windows virtual-key code for Q
-    proximityFailTimeout = 2.5, -- seconds after activating a prompt to call it "blocked"
+    proximityFailTimeout = 2.5, -- seconds after an activation finishes to call it "blocked"
+    proximityMaxAttempts = 2,   -- activations that do not clear a prompt before trying another one
+    proximityRetryDelay = 12,   -- seconds before a fully blocked prompt set is retried
     keyToggleAim = Enum.KeyCode.J, -- toggle mouse-click-on-enemy
     cameraSmooth = 0.15,      -- camera turn speed (lerp alpha per frame)
     clickRange = 5,           -- studs; click enemies within this range
@@ -785,35 +787,94 @@ local function myEnemy()
     return pickMine(alive, function(e) return e.model.Name end, "enemy", function(e) return e.model end)
 end
 
-local failedPrompts = {}      -- prompt -> true (blacklisted until it clears)
-local promptActivatedAt = {}  -- prompt -> os.clock() when last activated
+local lastProximityActivate = 0
+local failedPrompts = {}      -- prompt -> true: activated and did not clear, try another first
+local promptActivatedAt = {}  -- prompt -> os.clock() when the pending activation should have cleared
+local promptAttempts = {}     -- prompt -> activations since it last cleared
+local failedPromptAt = {}     -- prompt -> os.clock() when it was marked failed
+local knownPrompts = {}       -- prompt -> true from the previous scan
+
+local function clearPromptState(prompt)
+    promptActivatedAt[prompt] = nil
+    promptAttempts[prompt] = nil
+    failedPrompts[prompt] = nil
+    failedPromptAt[prompt] = nil
+end
+
+local function tryActivateProximity(prompt, now)
+    if not prompt or prompt.Enabled ~= true then return false end
+    local attempts = promptAttempts[prompt] or 0
+    if attempts >= CFG.proximityMaxAttempts then return false end
+    if now - lastProximityActivate < CFG.proximityActivateCooldown then return false end
+    lastProximityActivate = now
+    promptActivatedAt[prompt] = now + math.max(0, tonumber(prompt.HoldDuration) or 0)
+    promptAttempts[prompt] = attempts + 1
+    activateProximityAsync(prompt)
+    return true
+end
 
 local function myProximity()
     local candidates = {}
+    local blocked = {}
     for _, p in ipairs(scanProximities()) do
-        if not failedPrompts[p] then
+        if failedPrompts[p] then
+            blocked[#blocked + 1] = p
+        else
             candidates[#candidates + 1] = p
+        end
+    end
+    if #candidates == 0 and #blocked > 0 then
+        -- Only prompts that already failed are left: nothing else can unlock
+        -- them, so give the oldest failure another set of tries after a pause.
+        local now = os.clock()
+        for _, p in ipairs(blocked) do
+            if now - (failedPromptAt[p] or 0) >= CFG.proximityRetryDelay then
+                clearPromptState(p)
+                candidates[#candidates + 1] = p
+            end
         end
     end
     return pickMine(candidates, instanceKey, "proximity")
 end
 
--- Mark a prompt "failed/blocked" if it was activated but didn't disappear.
+-- A prompt that was activated CFG.proximityMaxAttempts times and still has not
+-- cleared is probably waiting on another prompt: skip it and try another one
+-- first. A change in the prompt set (one cleared or a new one appeared) resets
+-- the failures so the blocked prompt is retried after its prerequisite.
 local function updatePromptFailures()
-    for prompt, t in pairs(promptActivatedAt) do
-        local stillThere = false
-        pcall(function()
-            stillThere = prompt.Parent ~= nil and prompt.Enabled == true
-        end)
+    local enabled = {}
+    for _, p in ipairs(scanProximities()) do
+        enabled[p] = true
+    end
 
-        if not stillThere then
-            promptActivatedAt[prompt] = nil
-            failedPrompts[prompt] = nil
-        elseif os.clock() - t >= CFG.proximityFailTimeout then
-            failedPrompts[prompt] = true
-            promptActivatedAt[prompt] = nil
+    local changed = false
+    for p in pairs(knownPrompts) do
+        if not enabled[p] then changed = true end
+    end
+    for p in pairs(enabled) do
+        if not knownPrompts[p] then changed = true end
+    end
+    if changed then
+        for p in pairs(knownPrompts) do
+            if not enabled[p] then clearPromptState(p) end
+        end
+        for p in pairs(failedPrompts) do
+            if enabled[p] then clearPromptState(p) end
         end
     end
+
+    for prompt, t in pairs(promptActivatedAt) do
+        if not enabled[prompt] then
+            clearPromptState(prompt)
+        elseif os.clock() - t >= CFG.proximityFailTimeout then
+            promptActivatedAt[prompt] = nil
+            if (promptAttempts[prompt] or 0) >= CFG.proximityMaxAttempts then
+                failedPrompts[prompt] = true
+                failedPromptAt[prompt] = os.clock()
+            end
+        end
+    end
+    knownPrompts = enabled
 end
 
 local function myPickup(needleLower)
@@ -1602,7 +1663,6 @@ end
 -- ===== AUTOWALK =====
 
 local currentGoal = nil
-local lastProximityActivate = 0
 
 -- anti-stuck state
 local lastPos = nil
@@ -1635,12 +1695,7 @@ local function controlBot(humanoid, root)
             local p = currentGoal.prompt
             local d = (root.Position - currentGoal.pos).Magnitude
             if d <= (p.MaxActivationDistance or 10) then
-                local now = os.clock()
-                if now - lastProximityActivate >= CFG.proximityActivateCooldown then
-                    lastProximityActivate = now
-                    promptActivatedAt[p] = now
-                    activateProximityAsync(p)
-                end
+                tryActivateProximity(p, os.clock())
             end
         end
 
