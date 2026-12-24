@@ -34,7 +34,7 @@ local source = [====[--[[
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.27"
+local WIP_VERSION = "0.7.28"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -4139,6 +4139,74 @@ local function runSkillProbe()
     sendProbe("skillprobe", table.concat(lines, "\n"))
 end
 
+-- Pet probe: full source of SkillPets.PetList (roster + stats) and
+-- PlayerScripts.SkillPetClient (how pets are equipped / which remote), plus the
+-- SkillPets layout.
+local function runPetProbe()
+    local lines = {}
+    local function add(s) lines[#lines + 1] = s end
+    add("== pet probe v" .. WIP_VERSION .. " place=" .. tostring(game.PlaceId))
+    local env = type(getgenv) == "function" and getgenv() or _G
+    local decompileFn = env.decompile or decompile
+    local getBytecode = env.getscriptbytecode or getscriptbytecode
+
+    local petsFolder = nil
+    local okRs, rs = pcall(function() return game:GetService("ReplicatedStorage") end)
+    if okRs and rs then
+        petsFolder = rs:FindFirstChild("SkillPets")
+        add("SkillPets: " .. (petsFolder and "found" or "missing"))
+        if petsFolder then
+            for _, d in ipairs(petsFolder:GetDescendants()) do
+                local okC, cls = pcall(function() return d.ClassName end)
+                if okC and (cls == "RemoteEvent" or cls == "RemoteFunction" or cls == "ModuleScript") then
+                    local okF, full = pcall(function() return d:GetFullName() end)
+                    add("  " .. cls .. " " .. tostring(okF and full or d.Name))
+                end
+            end
+        end
+    end
+
+    local targets = {}
+    if petsFolder then
+        local list = petsFolder:FindFirstChild("PetList")
+        if list then targets[#targets + 1] = { name = "PetList", inst = list } end
+    end
+    local ps = LocalPlayer and LocalPlayer:FindFirstChild("PlayerScripts")
+    if ps then
+        for _, d in ipairs(ps:GetDescendants()) do
+            local okN, name = pcall(function() return d.Name end)
+            if okN and name == "SkillPetClient" then
+                targets[#targets + 1] = { name = "SkillPetClient", inst = d }
+                break
+            end
+        end
+    end
+    for _, t in ipairs(targets) do
+        local src = nil
+        if type(getBytecode) == "function" then
+            local okB, bytes = pcall(getBytecode, t.inst)
+            if okB and type(bytes) == "string" and #bytes > 0 and type(decompileFn) == "function" then
+                local okD, text = pcall(decompileFn, bytes)
+                if okD and type(text) == "string" and #text > 0 then src = text end
+            end
+        end
+        if not src and type(decompileFn) == "function" then
+            local okD, text = pcall(decompileFn, t.inst)
+            if okD and type(text) == "string" and #text > 0 then src = text end
+        end
+        add("== " .. t.name .. " source (" .. tostring(src and #src or 0) .. " chars)")
+        if src then
+            local cap = 26000
+            if #src > cap then src = src:sub(1, cap) .. "\n...[truncated]" end
+            add(src)
+        else
+            add("decompile unavailable")
+        end
+        task.wait(1.5)
+    end
+    sendProbe("petprobe", table.concat(lines, "\n"))
+end
+
 -- Health-drop probe: tells us when damage lands relative to the telegraphs, and
 -- what state the bot was in (speed / walk speed / humanoid state / whether a
 -- lane or a homing circle was on it) so failed dodges can be diagnosed from
@@ -4239,6 +4307,12 @@ task.delay(22, function()
     if lifecycleEnv.WipStop == stopWip then
         local ok, err = pcall(Skill.logRanking)
         if not ok then teamLog("probe-error", "skillrank: " .. tostring(err)) end
+    end
+end)
+task.delay(26, function()
+    if lifecycleEnv.WipStop == stopWip then
+        local ok, err = pcall(runPetProbe)
+        if not ok then teamLog("probe-error", "petprobe: " .. tostring(err)) end
     end
 end)
 watchDamage(LocalPlayer.Character)
