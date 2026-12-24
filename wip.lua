@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.24"
+local WIP_VERSION = "0.7.25"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -2746,6 +2746,7 @@ local Skill = {
     tool = nil, name = nil, def = nil, skills = nil, cfg = nil,
     rows = nil, aoeRows = nil, byName = nil, nextByName = {},
     channel = nil, channelUntil = 0, equipAt = 0,
+    cursorBias = nil, calibWant = nil,
 }
 
 function Skill.load()
@@ -2887,6 +2888,37 @@ function Skill.pick(char, dist, aoeWanted, now)
     return list[1]
 end
 
+-- Put the real cursor on a world point as the game reads it. SkillClient casts
+-- from ViewportPointToRay(UserInputService:GetMouseLocation()), i.e. viewport
+-- space (excludes the top bar), while executor mousemoveabs can differ by the
+-- top-bar inset - using WorldToScreenPoint directly made the ray hit above the
+-- enemy. So: wanted = WorldToViewportPoint(pos); first move guesses with
+-- WorldToScreenPoint, the next call measures where GetMouseLocation() actually
+-- landed and stores the bias; every move after that is want + bias. Returns true
+-- once the cursor is on the point.
+function Skill.aimAt(cam, pos)
+    local vp = cam:WorldToViewportPoint(pos)
+    if vp.Z <= 0 then return false end
+    local want = Vector2.new(vp.X, vp.Y)
+    if not Skill.cursorBias then
+        if Skill.calibWant then
+            local cur = UserInputService:GetMouseLocation()
+            local bias = Vector2.new(cur.X - Skill.calibWant.X, cur.Y - Skill.calibWant.Y)
+            Skill.calibWant = nil
+            if math.abs(bias.X) < 300 and math.abs(bias.Y) < 300 then
+                Skill.cursorBias = bias
+            end
+            return false
+        end
+        local sp = cam:WorldToScreenPoint(pos)
+        mouseMoveTo(sp.X, sp.Y)
+        Skill.calibWant = want
+        return false
+    end
+    mouseMoveTo(want.X + Skill.cursorBias.X, want.Y + Skill.cursorBias.Y)
+    return true
+end
+
 function Skill.tick(root, humanoid, char, enemy, enemyPos, nearEnemies)
     if not char or not humanoid then return end
     Skill.load()
@@ -2902,10 +2934,7 @@ function Skill.tick(root, humanoid, char, enemy, enemyPos, nearEnemies)
         end
         if (kind == "Beam" or kind == "Cone") and inRange and now < Skill.channelUntil and enemyPos then
             local cam = workspace.CurrentCamera
-            if cam then
-                local sp, onScreen = cam:WorldToScreenPoint(enemyPos)
-                if onScreen then mouseMoveTo(sp.X, sp.Y) end
-            end
+            if cam then Skill.aimAt(cam, enemyPos) end
             return
         end
         if Skill.tool then pcall(function() Skill.tool:Deactivate() end) end
@@ -2932,9 +2961,7 @@ function Skill.tick(root, humanoid, char, enemy, enemyPos, nearEnemies)
     if now - Skill.equipAt < 0.3 then return end
     local cam = workspace.CurrentCamera
     if not cam then return end
-    local sp, onScreen = cam:WorldToScreenPoint(enemyPos)
-    if not onScreen then return end
-    mouseMoveTo(sp.X, sp.Y)
+    if not Skill.aimAt(cam, enemyPos) then return end
     local kind = def.Kind or "Projectile"
     local cd = tonumber(def.Cooldown) or 2
     local nextAt = now + cd + 0.2
