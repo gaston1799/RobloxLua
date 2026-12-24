@@ -19,6 +19,10 @@ roster = {"leader": None, "members": {}}
 presence = {}
 private_lists = {}  # (place, user id) -> complete, temporary list; never contains auth cookies
 PRIVATE_LIST_TTL = 660
+logs = []  # recent diagnostic log entries from the bots (bounded ring buffer)
+log_seq = 0
+LOG_LIMIT = 500
+LOG_TEXT_LIMIT = 8000
 
 
 def validate_roster(value):
@@ -119,6 +123,14 @@ class Handler(BaseHTTPRequestHandler):
                 servers.sort(key=lambda server: (not server["team_live"], server["playing"] != 0, not bool(server["job_id"]), not server["team_owned"], int(server["id"])))
                 preferred = servers[0]["id"] if servers else None
                 return self.reply(200, {"complete": True, "received": len(members), "expected": len(members), "preferred_id": preferred, "servers": servers})
+        if parsed.path == "/logs":
+            params = parse_qs(parsed.query)
+            values = params.get("since", ["0"])
+            if len(values) != 1 or not values[0].isdigit():
+                return self.reply(400, {"error": "invalid since"})
+            since = int(values[0])
+            with LOCK:
+                return self.reply(200, {"logs": [entry for entry in logs if entry["seq"] > since], "latest": log_seq})
         if self.path != "/state":
             return self.reply(404, {"error": "not found"})
         with LOCK:
@@ -132,7 +144,7 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, {"roster": roster, "leader_location": leader, "presence": live, "all_ready": ready, "all_present": all_present})
 
     def do_POST(self):
-        global roster
+        global roster, log_seq
         if not self.authorized():
             return self.reply(401, {"error": "unauthorized"})
         try:
@@ -205,6 +217,15 @@ class Handler(BaseHTTPRequestHandler):
                             job = str(parsed_job)
                         clean[sid] = {"name": name, "owner_id": owner, "job_id": job, "playing": playing}
                     private_lists[(place, uid)] = {"at": time.monotonic(), "servers": clean}
+                elif self.path == "/log":
+                    uid = str(data.get("user_id", ""))
+                    tag, text = data.get("tag"), data.get("text")
+                    if uid not in roster["members"] or not isinstance(tag, str) or not 1 <= len(tag) <= 64 or not isinstance(text, str) or not 1 <= len(text) <= LOG_TEXT_LIMIT:
+                        raise ValueError("invalid log entry")
+                    log_seq += 1
+                    logs.append({"seq": log_seq, "at": round(time.time(), 3), "user": uid, "tag": tag, "text": text})
+                    if len(logs) > LOG_LIMIT:
+                        del logs[:-LOG_LIMIT]
                 elif self.path == "/heartbeat":
                     uid = str(data.get("user_id", ""))
                     place, job, ready = data.get("place"), data.get("job"), data.get("ready")

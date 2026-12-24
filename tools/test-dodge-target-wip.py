@@ -22,6 +22,7 @@ goal_section = s[goal_a:goal_b]
 pre = r'''
 local myIndex = 0
 local function getMyIndex() return myIndex end
+local function teamLog() end
 local Vector3 = {}
 Vector3.__index = function(v, k)
     if k == "Magnitude" then return math.sqrt(v.X * v.X + v.Y * v.Y + v.Z * v.Z) end
@@ -51,6 +52,15 @@ local function make(name, pos)
     return { model = { Name = name, Pos = pos } }
 end
 local function computeBestDirection(origin) return Vector3.new(1, 0, 0), false end
+local function segDist(a, b, c)
+    local ax, az = a.X, a.Z
+    local dx, dz = b.X - ax, b.Z - a.Z
+    local l2 = dx * dx + dz * dz
+    local cx, cz = c.X - ax, c.Z - az
+    local t = l2 > 0 and math.clamp((cx * dx + cz * dz) / l2, 0, 1) or 0
+    local x, z = cx - t * dx, cz - t * dz
+    return math.sqrt(x * x + z * z)
+end
 '''
 
 post = r'''
@@ -91,39 +101,52 @@ blocked[blockedPos] = true
 local potionGoal = { kind = "potion", pos = blockedPos }
 local switched = avoidBlockedGoal(potionGoal, rootPos, origin)
 assert(switched.kind == "chase" and switched.dir ~= nil, "blocked pickup should switch to a chase")
--- a blocked chase with a blocking circle steers around the circle (angle math)
+
+-- a blocked chase with a blocking circle steers tangentially around the circle
+-- centre (8,0), radius 2 -> safeR 5; bot at r=8, target inside -> dir +1
 local blockedChase = { kind = "chase", pos = blockedPos, dir = Vector3.new(1, 0, 0) }
-circleActive = { { pos = Vector3.new(4.5, 0, 0), radius = 2 } }
+local centre = Vector3.new(8, 0, 0)
+circleActive = { { pos = centre, radius = 2 } }
 local fled = avoidBlockedGoal(blockedChase, rootPos, origin)
 assert(fled.kind == "dodge", "blocked chase must steer around the circle")
--- centre (4.5, 0), R = 2 + 3 + 1 = 6, from angle pi, +60 deg step: (5 - 3, -5.196)
-assert(math.abs(fled.pos.X - 1.5) < 1e-4 and math.abs(fled.pos.Z + 5.196152) < 1e-4,
-    "waypoint must sit one angular step around the safe ring")
+assert(math.abs(fled.pos.X + 2.9418) < 1e-3 and math.abs(fled.pos.Z + 14.7088) < 1e-3,
+    "waypoint must be one tangent step with a slight outward push")
+-- the straight move must not cut back inside the safe ring (old chord bug)
+assert(segDist(rootPos, fled.pos, centre) >= 5 - 1e-6, "orbit step must stay outside safeR")
+-- angular progress must be counterclockwise here
+local function angleOf(v, c) return math.atan2(v.Z - c.Z, v.X - c.X) end
+local progress = angleOf(fled.pos, centre) - angleOf(rootPos, centre)
+while progress <= -math.pi do progress = progress + 2 * math.pi end
+while progress > math.pi do progress = progress - 2 * math.pi end
+assert(progress > 0.5, "must advance around the circle")
+
 -- a target outside the circle goes around the shorter side
 circleActive = { { pos = Vector3.new(0, 0, 0), radius = 2 } }
 local around = getFleeGoal(Vector3.new(-10, 0, 0), Vector3.new(10, 0, 3))
 assert(around ~= nil and around.kind == "dodge")
-assert(math.abs(around.pos.X + 3) < 1e-4 and math.abs(around.pos.Z - 5.196152) < 1e-4,
+assert(math.abs(around.pos.X + 12.9418) < 1e-3 and math.abs(around.pos.Z - 14.7088) < 1e-3,
     "must take the shorter angular side toward the target")
 local aroundOther = getFleeGoal(Vector3.new(-10, 0, 0), Vector3.new(10, 0, -3))
-assert(math.abs(aroundOther.pos.X + 3) < 1e-4 and math.abs(aroundOther.pos.Z + 5.196152) < 1e-4)
+assert(math.abs(aroundOther.pos.X + 12.9418) < 1e-3 and math.abs(aroundOther.pos.Z + 14.7088) < 1e-3)
+
 -- the same works for a ghost circle (cooldown tail)
 circleActive = {}
-circleGhosts = { { pos = Vector3.new(4.5, 0, 0), radius = 2, goneAt = 0 } }
+circleGhosts = { { pos = centre, radius = 2, goneAt = 0 } }
 local fledGhost = avoidBlockedGoal(blockedChase, rootPos, origin)
 assert(fledGhost.kind == "dodge")
-assert(math.abs(fledGhost.pos.X - 1.5) < 1e-4 and math.abs(fledGhost.pos.Z + 5.196152) < 1e-4)
+assert(math.abs(fledGhost.pos.X + 2.9418) < 1e-3 and math.abs(fledGhost.pos.Z + 14.7088) < 1e-3)
+
 -- getFleeGoal is nil when the path misses the circle
 assert(getFleeGoal(Vector3.new(-10, 0, 0), Vector3.new(-20, 0, 0)) == nil)
 -- without any circle to flee from it still falls back to dodge_wait
 circleGhosts = {}
 local waiting = avoidBlockedGoal(blockedChase, rootPos, origin)
 assert(waiting.kind == "dodge_wait" and waiting.pos == rootPos)
--- an active dodge is never replaced by a wait
+-- an active dodge is never replaced
 local dodgeGoal = { kind = "dodge", pos = blockedPos }
 assert(avoidBlockedGoal(dodgeGoal, rootPos, origin) == dodgeGoal)
 assert(avoidBlockedGoal(nil, rootPos, origin) == nil)
-print("Blocked goals switch enemy or flee like a dodge instead of waiting")
+print("Blocked goals switch enemy or steer around the circle tangentially instead of waiting")
 '''
 
 with tempfile.TemporaryDirectory() as d:

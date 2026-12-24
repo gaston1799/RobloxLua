@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.9"
+local WIP_VERSION = "0.7.10"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -349,6 +349,19 @@ local function teamRequest(method, path, body)
     local decoded, result = pcall(function() return HttpService:JSONDecode(response.Body) end)
     if not decoded then return nil, "Invalid coordinator response" end
     return result
+end
+
+-- Fire-and-forget diagnostic log to the coordinator (GET /logs?since=N reads it
+-- back). Probes call this so results show up on the coordinator PC every run.
+local lastTeamLog = {}
+local function teamLog(tag, text, minInterval)
+    if coordination.url == "" or coordination.token == "" then return end
+    local now = os.clock()
+    if minInterval and lastTeamLog[tag] and now - lastTeamLog[tag] < minInterval then return end
+    lastTeamLog[tag] = now
+    task.spawn(function()
+        pcall(teamRequest, "POST", "/log", { user_id = tostring(LocalPlayer.UserId), tag = tostring(tag), text = tostring(text) })
+    end)
 end
 
 local function publishRoster()
@@ -1422,6 +1435,7 @@ local function getDodgeGoal(pos)
     local away = Vector3.new(pos.X - best.center.X, 0, pos.Z - best.center.Z)
     if away.Magnitude < 0.01 then away = Vector3.new(1, 0, 0) end
     away = away.Unit
+    teamLog("dodge", string.format("pos=(%.1f,%.1f) center=(%.1f,%.1f) safeR=%.1f", pos.X, pos.Z, best.center.X, best.center.Z, best.safeR), 1)
     return {
         kind = "dodge",
         pos = Vector3.new(best.center.X + away.X * best.safeR, pos.Y, best.center.Z + away.Z * best.safeR),
@@ -1466,10 +1480,12 @@ local function myEnemyFrom(pos)
 end
 -- END ENEMY SAFE TARGET
 
--- Steering waypoint around the circle that blocks the straight path from pos to
--- target: advance along the circle's safe ring by one step in the shorter
--- angular direction toward the target side (angle math), instead of standing
--- still. Returns nil when the path is clear.
+-- Steering step around the circle that blocks the straight path from pos to
+-- target: walk along the circle's tangent in the shorter angular direction
+-- toward the target side, with a small outward component so the straight step
+-- never cuts back inside the safe ring (a chord to a point further around the
+-- ring dips inside radius + dodgeMargin and would re-trigger the radial dodge).
+-- Returns nil when the path is clear.
 local function getFleeGoal(pos, target)
     local ax, az = pos.X, pos.Z
     local dx, dz = target.X - ax, target.Z - az
@@ -1491,8 +1507,12 @@ local function getFleeGoal(pos, target)
     if not best then return nil end
 
     local cx, cz = best.pos.X, best.pos.Z
-    local R = (best.maxRadius or best.radius) + CFG.dodgeMargin + 1
-    local fromAngle = math.atan2(pos.Z - cz, pos.X - cx)
+    local safeR = (best.maxRadius or best.radius) + CFG.dodgeMargin
+    local rx, rz = pos.X - cx, pos.Z - cz
+    local r = math.sqrt(rx * rx + rz * rz)
+    if r < 0.01 then rx, rz, r = 1, 0, 1 end
+    local ux, uz = rx / r, rz / r
+    local fromAngle = math.atan2(uz, ux)
     local toAngle = math.atan2(target.Z - cz, target.X - cx)
     local tx, tz = target.X - cx, target.Z - cz
     local targetDist = math.sqrt(tx * tx + tz * tz)
@@ -1501,13 +1521,16 @@ local function getFleeGoal(pos, target)
     while delta < -math.pi do delta += 2 * math.pi end
     -- go around the short way; if the target itself is inside the ring keep
     -- orbiting in one direction instead of flipping sides every frame
-    local dir = targetDist < R and 1 or (delta >= 0 and 1 or -1)
-    local chord = math.min(CFG.walkStep, R)
-    local step = math.min(math.pi / 3, 2 * math.asin(math.min(1, chord / (2 * R))))
-    local a = fromAngle + dir * step
+    local dir = targetDist < safeR and 1 or (delta >= 0 and 1 or -1)
+    local tanx, tanz = -uz * dir, ux * dir
+    local vx, vz = tanx + ux * 0.2, tanz + uz * 0.2
+    local vLen = math.sqrt(vx * vx + vz * vz)
+    if vLen < 1e-6 then vx, vz, vLen = ux, uz, 1 end
+    local step = CFG.walkStep / vLen
+    teamLog("orbit", string.format("pos=(%.1f,%.1f) c=(%.1f,%.1f) r=%.1f safeR=%.1f dir=%d tdist=%.1f", pos.X, pos.Z, cx, cz, r, safeR, dir, targetDist), 1)
     return {
         kind = "dodge",
-        pos = Vector3.new(cx + math.cos(a) * R, pos.Y, cz + math.sin(a) * R),
+        pos = Vector3.new(pos.X + vx * step, pos.Y, pos.Z + vz * step),
     }
 end
 -- END FLEE GOAL
@@ -2730,64 +2753,78 @@ local function fetchUpdate(url)
     return body
 end
 
+-- Latest wip commit sha for the revision display and the reject key (GitHub
+-- API, best effort; only fetched when needed so the 60/hour anonymous limit is
+-- never hit by the poll loop).
+local function fetchRevisionSha()
+    local api, apiErr = fetchUpdate("https://api.github.com/repos/gaston1799/RobloxLua/commits/wip?check=" .. tostring(os.time()))
+    if not api then return nil, apiErr end
+    local ok, metadata = pcall(function() return settingsHttp:JSONDecode(api) end)
+    local sha = ok and type(metadata) == "table" and metadata.sha or nil
+    if type(sha) ~= "string" or #sha ~= 40 or not sha:match("^[0-9a-f]+$") then return nil, "invalid revision" end
+    return sha
+end
+
+-- Poll the raw branch file every UPDATE_POLL_SECONDS (cache-busted) so a pushed
+-- commit is detected and applied within ~20 s on every bot; selectUpdate does
+-- the content comparison, so nothing changes unless the file really changed.
+local UPDATE_POLL_SECONDS = 20
+
 local function startUpdater()
     task.spawn(function()
-        nextUpdateCheck = os.clock() + 15
-        local lastCheckedRevision = nil
+        nextUpdateCheck = os.clock() + 10
         while updaterActive do
             if autoUpdateEnabled and os.clock() >= nextUpdateCheck then
-                nextUpdateCheck = os.clock() + 600
-                local api, apiErr = fetchUpdate("https://api.github.com/repos/gaston1799/RobloxLua/commits/wip?check=" .. tostring(os.time()))
-                if not updaterActive then return end
-                local decoded, metadata = pcall(function() return settingsHttp:JSONDecode(api) end)
-                local sha = decoded and type(metadata) == "table" and metadata.sha or nil
-                if not api or type(sha) ~= "string" or #sha ~= 40 or not sha:match("^[0-9a-f]+$") then
-                    coordination.updaterStatus = "check failed: " .. tostring(apiErr or "invalid revision")
-                elseif sha == lastCheckedRevision or sha == lifecycleEnv.WipRejectedRevision then
-                    coordination.updaterStatus = sha == lifecycleEnv.WipRejectedRevision and "update failed; awaiting a new revision" or "up to date"
-                    if sha ~= lifecycleEnv.WipRejectedRevision then
-                        coordination.revision = sha:sub(1, 8)
-                        updateStatus()
-                    end
-                elseif type(readfile) ~= "function" or type(writefile) ~= "function" then
+                nextUpdateCheck = os.clock() + UPDATE_POLL_SECONDS
+                if type(readfile) ~= "function" or type(writefile) ~= "function" then
                     coordination.updaterStatus = "readfile/writefile unavailable"
                 else
-                    local source, sourceErr = fetchUpdate("https://raw.githubusercontent.com/gaston1799/RobloxLua/" .. sha .. "/wip.lua")
+                    local url = "https://raw.githubusercontent.com/gaston1799/RobloxLua/wip/wip.lua?t=" .. tostring(os.time())
+                    local source, sourceErr = fetchUpdate(url)
                     if not updaterActive then return end
                     local readOk, previous = pcall(readfile, "robloxlua-wip-teleport.lua")
                     local chunk, reason = selectUpdate(source, readOk and previous or nil)
                     if not source then
-                        coordination.updaterStatus = "download failed: " .. tostring(sourceErr)
+                        coordination.updaterStatus = "check failed: " .. tostring(sourceErr)
                     elseif not chunk then
                         coordination.updaterStatus = reason == "unchanged" and "up to date" or tostring(reason)
-                        if reason == "unchanged" then
-                            lastCheckedRevision = sha
-                            coordination.revision = sha:sub(1, 8)
-                            updateStatus()
+                        if reason == "unchanged" and not coordination.revision then
+                            local sha = fetchRevisionSha()
+                            if sha then
+                                coordination.revision = sha:sub(1, 8)
+                                updateStatus()
+                            end
                         end
                     elseif autoUpdateEnabled and lifecycleEnv.WipStop == stopWip then
-                        local oldOk, oldChunk = pcall(loadstring, previous)
-                        if not oldOk or type(oldChunk) ~= "function" then
-                            coordination.updaterStatus = "installed copy cannot be restored"
+                        local sha = fetchRevisionSha()
+                        local revKey = sha or ("content" .. tostring(#source))
+                        if revKey == lifecycleEnv.WipRejectedRevision then
+                            coordination.updaterStatus = "update failed; awaiting a new revision"
                         else
-                            local saved, saveErr = pcall(writefile, "robloxlua-wip-teleport.lua", source)
-                            if not saved or not updaterActive or not autoUpdateEnabled then
-                                pcall(writefile, "robloxlua-wip-teleport.lua", previous)
-                                coordination.updaterStatus = saved and "update cancelled" or ("save failed: " .. tostring(saveErr))
+                            local oldOk, oldChunk = pcall(loadstring, previous)
+                            if not oldOk or type(oldChunk) ~= "function" then
+                                coordination.updaterStatus = "installed copy cannot be restored"
                             else
-                                print("[WIP updater] Applying update " .. sha:sub(1, 8))
-                                stopWip()
-                                local started, startErr = pcall(chunk)
-                                if not started then
-                                    warn("[WIP updater] Update failed; restoring previous copy: " .. tostring(startErr))
-                                    lifecycleEnv.WipRejectedRevision = sha
-                                    if type(lifecycleEnv.WipStop) == "function" then pcall(lifecycleEnv.WipStop) end
-                                    local restored, restoreErr = pcall(writefile, "robloxlua-wip-teleport.lua", previous)
-                                    if not restored then warn("[WIP updater] Could not restore saved file: " .. tostring(restoreErr)) end
-                                    local restarted, restartErr = pcall(oldChunk)
-                                    if not restarted then warn("[WIP updater] Could not restart previous copy: " .. tostring(restartErr)) end
+                                local saved, saveErr = pcall(writefile, "robloxlua-wip-teleport.lua", source)
+                                if not saved or not updaterActive or not autoUpdateEnabled then
+                                    pcall(writefile, "robloxlua-wip-teleport.lua", previous)
+                                    coordination.updaterStatus = saved and "update cancelled" or ("save failed: " .. tostring(saveErr))
+                                else
+                                    print("[WIP updater] Applying update " .. revKey:sub(1, 8))
+                                    teamLog("update", "applying " .. revKey:sub(1, 8) .. " from " .. tostring(coordination.revision))
+                                    stopWip()
+                                    local started, startErr = pcall(chunk)
+                                    if not started then
+                                        warn("[WIP updater] Update failed; restoring previous copy: " .. tostring(startErr))
+                                        lifecycleEnv.WipRejectedRevision = revKey
+                                        if type(lifecycleEnv.WipStop) == "function" then pcall(lifecycleEnv.WipStop) end
+                                        local restored, restoreErr = pcall(writefile, "robloxlua-wip-teleport.lua", previous)
+                                        if not restored then warn("[WIP updater] Could not restore saved file: " .. tostring(restoreErr)) end
+                                        local restarted, restartErr = pcall(oldChunk)
+                                        if not restarted then warn("[WIP updater] Could not restart previous copy: " .. tostring(restartErr)) end
+                                    end
+                                    return
                                 end
-                                return
                             end
                         end
                     end
@@ -2846,6 +2883,7 @@ else
 end
 queueWipTeleport()
 startCoordination()
+teamLog("boot", "WIP v" .. WIP_VERSION .. " place=" .. tostring(game.PlaceId) .. " job=" .. tostring(game.JobId))
 
 -- Re-attach character-dependent visuals after a respawn (soft teleport).
 track(LocalPlayer.CharacterAdded:Connect(function()

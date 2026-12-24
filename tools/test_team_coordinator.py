@@ -23,6 +23,8 @@ class TeamTest(unittest.TestCase):
         coordinator.roster = {"leader": None, "members": {}}
         coordinator.presence.clear()
         coordinator.private_lists.clear()
+        coordinator.logs.clear()
+        coordinator.log_seq = 0
         self.server = coordinator.ThreadingHTTPServer(("127.0.0.1", 0), coordinator.Handler)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
@@ -217,6 +219,24 @@ class TeamTest(unittest.TestCase):
         self.assertEqual(saved['leader'], '1')
         self.assertEqual(set(saved['members'].values()), {0, 1, 2})
         self.assertEqual(json.loads(coordinator.STATE_FILE.read_text(encoding='utf-8')), saved)
+
+    def test_bot_logs_are_stored_and_readable_since(self):
+        self.assertEqual(self.request('/roster', {"leader": "1", "members": {"1": 0}})[0], 200)
+        self.assertEqual(self.request('/log', {"user_id": "2", "tag": "boot", "text": "hi"})[0], 400)
+        self.assertEqual(self.request('/log', {"user_id": "1", "tag": "", "text": "hi"})[0], 400)
+        self.assertEqual(self.request('/log', {"user_id": "1", "tag": "boot", "text": ""})[0], 400)
+        self.assertEqual(self.request('/log', {"user_id": "1", "tag": "boot", "text": "x" * 8001})[0], 400)
+        self.assertEqual(self.request('/log', {"user_id": "1", "tag": "boot", "text": "v1"})[0], 200)
+        self.assertEqual(self.request('/log', {"user_id": "1", "tag": "orbit", "text": "v2"})[0], 200)
+        status, body = self.request('/logs')
+        self.assertEqual(status, 200)
+        self.assertEqual([entry["text"] for entry in body["logs"]], ["v1", "v2"])
+        self.assertEqual(body["latest"], 2)
+        self.assertEqual(body["logs"][0]["tag"], "boot")
+        status, body = self.request('/logs?since=1')
+        self.assertEqual([entry["text"] for entry in body["logs"]], ["v2"])
+        self.assertEqual(self.request('/logs?since=x')[0], 400)
+        self.assertEqual(self.request('/logs', auth=False)[0], 401)
 
     def test_only_extension_download_is_public(self):
         with urllib.request.urlopen(self.url + '/downloads/private-server-sync.zip', timeout=2) as response:

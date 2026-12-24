@@ -11,6 +11,7 @@ logic = source[start:end]
 prelude = r'''
 local now = 0
 local os = { clock = function() return now end }
+local function teamLog() end
 local CFG = { dodgeCooldownSeconds = 3, dodgeMargin = 3 }
 local vecmeta = {}
 function vecmeta.__index(v, k)
