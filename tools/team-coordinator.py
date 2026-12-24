@@ -214,7 +214,7 @@ class Handler(BaseHTTPRequestHandler):
                     if debug is not None:
                         if not isinstance(debug, dict) or type(debug.get("bot")) is not bool or type(debug.get("follow")) is not bool or not isinstance(debug.get("phase"), str) or len(debug["phase"]) > 100:
                             raise ValueError("invalid debug status")
-                        if any(key in debug and type(debug[key]) is not bool for key in ("allowPublic", "privateTest")):
+                        if any(key in debug and type(debug[key]) is not bool for key in ("allowPublic", "privateTest", "inDungeon")):
                             raise ValueError("invalid debug toggle")
                         if "launchPrivate" in debug and (not isinstance(debug["launchPrivate"], str) or not debug["launchPrivate"].isdigit() or len(debug["launchPrivate"]) > 20 or int(debug["launchPrivate"]) <= 0):
                             raise ValueError("invalid private launch request")

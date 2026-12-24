@@ -34,7 +34,7 @@ local source = [====[--[[
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.7"
+local WIP_VERSION = "0.7.8"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -527,11 +527,14 @@ local function startCoordination()
                                 end
                             end
                         end
+                        local lobby = game.PlaceId == 5712833750 and dungeonEntrancePart and isOutsideDungeon
+                            and isOutsideDungeon(char and char:FindFirstChild("HumanoidRootPart"), dungeonEntrancePart())
                         local heartbeat, hbErr = teamRequest("POST", "/heartbeat", {
                             user_id = tostring(LocalPlayer.UserId), place = game.PlaceId, job = game.JobId, ready = not not loaded,
                             debug = { bot = botEnabled, follow = followEnabled, phase = coordination.phase or "starting",
                                 allowPublic = usePublicEnabled, deniedServer = coordination.deniedServer, publicJob = coordination.publicJob,
-                                privateTest = privateTestEnabled, launchPrivate = coordination.launchPrivate },
+                                privateTest = privateTestEnabled, launchPrivate = coordination.launchPrivate,
+                                inDungeon = not lobby },
                             observations = next(observations) and observations or nil,
                         })
                         local present = true
@@ -553,8 +556,7 @@ local function startCoordination()
                             or (leader and leader.debug and leader.debug.privateTest == true)
                         coordination.privateTest = not not testing
                         coordination.launchPrivate = nil
-                        local lobby = game.PlaceId == 5712833750 and dungeonEntrancePart and isOutsideDungeon
-                            and isOutsideDungeon(char and char:FindFirstChild("HumanoidRootPart"), dungeonEntrancePart())
+                        if lobby then coordination.leaveDungeon = false end
                         if (autoDungeonEnabled or testing) and lobby and coordination.allPresent then
                             local leaderSettingsReady = LocalPlayer.UserId == remoteLeader
                                 or (leader and leader.debug and type(leader.debug.allowPublic) == "boolean")
@@ -713,6 +715,34 @@ local function startCoordination()
                         elseif (autoDungeonEnabled or testing) and lobby then
                             coordination.routeJob = nil
                             coordination.routeStatus = "Waiting for all selected accounts to come online"
+                        elseif (autoDungeonEnabled or testing) then
+                            -- In a dungeon (not in the lobby). If the leader is not in a dungeon,
+                            -- leave the dungeon and rejoin the leader instead of staying here.
+                            local leaderInDungeon = leader ~= nil and leader.debug ~= nil and leader.debug.inDungeon == true
+                            if LocalPlayer.UserId ~= remoteLeader and leader and not leaderInDungeon and loaded and heartbeat then
+                                if leader.place ~= game.PlaceId or leader.job ~= game.JobId then
+                                    coordination.leaveDungeon = true
+                                    coordination.routeStatus = "Leader is not in the dungeon; rejoining leader"
+                                    if leader.ready and os.clock() - lastJoinAttempt >= 30 then
+                                        lastJoinAttempt = os.clock()
+                                        coordination.attemptedPrivate = nil
+                                        coordination.attemptedJob = leader.job
+                                        coordination.joinStatus = "Joining leader after leaving the dungeon"
+                                        local ok, joinErr = pcall(function()
+                                            TeleportService:TeleportToPlaceInstance(leader.place, leader.job, LocalPlayer)
+                                        end)
+                                        if not ok then
+                                            coordination.joinStatus = "Join failed: " .. tostring(joinErr)
+                                            reportTeleportFailure("Error", joinErr)
+                                        end
+                                    end
+                                else
+                                    coordination.leaveDungeon = true
+                                    coordination.routeStatus = "Leader is outside the dungeon; leaving the dungeon"
+                                end
+                            else
+                                coordination.leaveDungeon = false
+                            end
                         elseif not autoDungeonEnabled and not testing then
                             coordination.routeJob = nil
                             coordination.routeStatus = nil
@@ -1473,6 +1503,12 @@ local function armWeaponTouch(pickup)
 end
 
 local function decideGoal(pos, humanoid)
+    -- Leaving a dungeon to rejoin a leader that is not in a dungeon: head for the
+    -- entrance pad until we are outside the map.
+    if coordination.leaveDungeon and dungeonEntrancePart then
+        local pad = dungeonEntrancePart()
+        if pad then return { kind = "leave", pos = pad.Position } end
+    end
     local hpPct = humanoid.Health / humanoid.MaxHealth
 
     -- 1) heal when low
