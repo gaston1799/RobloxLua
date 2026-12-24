@@ -34,7 +34,7 @@ local source = [====[--[[
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.22"
+local WIP_VERSION = "0.7.23"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -2716,6 +2716,132 @@ local function clickEnemy(enemy, character)
     end
 end
 
+-- ===== SKILLS (toolbar skill Tool -> SkillConfig -> auto cast) =====
+-- SkillClient (PlayerScripts.SkillSystemClient.SkillClient) watches the character
+-- for Tools with Attribute SkillTool == true and SkillName = <name>:
+--   tool.Activated -> tryCast(mouse location)
+-- tryCast raycasts the cursor into the world, clamps to the skill Range and for
+-- channel kinds (Beam, Cone) starts a local channel that sends Cast "aim" every
+-- 0.1 s until Duration + 0.75 or tool.Deactivated ("stop"); the other kinds cast
+-- once (SkillPredict.Cast -> Cast remote). So the bot only has to equip the skill
+-- Tool (Humanoid:EquipTool), put the cursor on the enemy (mousemoveabs at
+-- WorldToScreenPoint; the camera already faces the enemy) and call
+-- tool:Activate(). Skill numbers come from
+-- ReplicatedStorage.SkillsInRS.SkillSystem.SkillConfig.Skills[name].
+local Skill = {
+    tool = nil, name = nil, def = nil, skills = nil,
+    nextCast = 0, channel = nil, channelUntil = 0, equipAt = 0,
+}
+
+function Skill.defs()
+    if Skill.skills then return Skill.skills end
+    local ok, cfg = pcall(function()
+        local rs = game:GetService("ReplicatedStorage")
+        local srs = rs:FindFirstChild("SkillsInRS")
+        local sys = srs and srs:FindFirstChild("SkillSystem")
+        local mod = sys and sys:FindFirstChild("SkillConfig")
+        if not mod then return nil end
+        return require(mod)
+    end)
+    if ok and type(cfg) == "table" and type(cfg.Skills) == "table" then
+        Skill.skills = cfg.Skills
+    end
+    return Skill.skills
+end
+
+-- usable reach per skill kind (studs); Line/Cone/Beam are aimed with the cursor
+function Skill.reach(def)
+    if not def then return 0 end
+    local kind = def.Kind or ""
+    if kind == "Chain" then return (def.FirstSearchRadius or 14) + 6 end
+    if kind == "Projectile" then return def.Range or 120 end
+    if kind == "Strike" then return (def.Range or 50) * 0.95 end
+    if kind == "Line" or kind == "Cone" or kind == "Beam" then return (def.Length or 40) * 0.95 end
+    if kind == "Zone" then return 32 end
+    if kind == "Boomerang" then return def.Range or 42 end
+    return 60
+end
+
+function Skill.find(char)
+    local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
+    for _, container in ipairs({ char, backpack }) do
+        if container then
+            for _, child in ipairs(container:GetChildren()) do
+                if child:IsA("Tool") and child:GetAttribute("SkillTool") == true then
+                    return child
+                end
+            end
+        end
+    end
+    return nil
+end
+
+function Skill.tick(root, humanoid, char, enemy, enemyPos)
+    if not char or not humanoid then return end
+    local tool = Skill.find(char)
+    if tool ~= Skill.tool then
+        Skill.tool = tool
+        Skill.name = tool and tool:GetAttribute("SkillName") or nil
+        local defs = Skill.defs()
+        Skill.def = Skill.name and defs and defs[Skill.name] or nil
+        Skill.channel = nil
+        if tool then
+            local d = Skill.def
+            teamLog("skill", string.format("tool=%s skill=%s kind=%s cd=%s range=%s",
+                tostring(tool.Name), tostring(Skill.name), tostring(d and d.Kind),
+                tostring(d and d.Cooldown), tostring(d and (d.Range or d.Length))), 2)
+        end
+    end
+    if not tool or not Skill.name then return end
+    local def = Skill.def
+    local now = os.clock()
+    local kind = def and def.Kind or "Projectile"
+    local dist = math.huge
+    if enemy and enemyPos and root then
+        local dx, dz = enemyPos.X - root.Position.X, enemyPos.Z - root.Position.Z
+        dist = math.sqrt(dx * dx + dz * dz)
+    end
+    local inRange = enemyPos ~= nil and dist <= Skill.reach(def)
+
+    if kind == "Beam" or kind == "Cone" then
+        if Skill.channel then
+            if inRange and now < Skill.channelUntil then
+                local cam = workspace.CurrentCamera
+                if cam then
+                    local sp, onScreen = cam:WorldToScreenPoint(enemyPos)
+                    if onScreen then mouseMoveTo(sp.X, sp.Y) end
+                end
+            else
+                pcall(function() tool:Deactivate() end)
+                Skill.channel = nil
+            end
+            return
+        end
+    end
+
+    if not inRange then return end
+    if tool.Parent ~= char then
+        pcall(function() humanoid:EquipTool(tool) end)
+        Skill.equipAt = now
+        return
+    end
+    if now - Skill.equipAt < 0.3 then return end
+    local cam = workspace.CurrentCamera
+    if not cam then return end
+    local sp, onScreen = cam:WorldToScreenPoint(enemyPos)
+    if not onScreen then return end
+    mouseMoveTo(sp.X, sp.Y)
+    if now < Skill.nextCast then return end
+    Skill.nextCast = now + (tonumber(def and def.Cooldown) or 2) + 0.2
+    if kind == "Beam" or kind == "Cone" then
+        Skill.channel = Skill.name
+        Skill.channelUntil = now + (tonumber(def and def.Duration) or 1) + 0.5
+        Skill.nextCast = Skill.channelUntil + (tonumber(def and def.Cooldown) or 2)
+    end
+    pcall(function() tool:Activate() end)
+    teamLog("skill", string.format("cast %s %s dist=%.1f reach=%.1f", Skill.name, kind, dist, Skill.reach(def)), 2)
+end
+
 -- ===== MAIN LOOP =====
 
 local WIP_ARROW_NAMES = { "wipArrowShaft", "wipArrowFin1", "wipArrowFin2" }
@@ -3127,6 +3253,11 @@ local function step(dt)
                 lastClick = now
                 clickEnemy(enemy, char)
             end
+    end
+
+    -- skills: cast the equipped skill Tool at the assigned enemy when in range
+    if not (currentGoal and currentGoal.kind == "dodge") then
+        Skill.tick(root, humanoid, char, enemy, enemyPos)
     end
 
     -- arrow
@@ -3722,6 +3853,41 @@ local function runSkillProbe()
     end
 
     local ps = LocalPlayer and LocalPlayer:FindFirstChild("PlayerScripts")
+
+    -- toolbar / backpack tools (skill tools carry SkillTool + SkillName attributes)
+    local charNow = LocalPlayer and LocalPlayer.Character
+    local backpack = LocalPlayer and LocalPlayer:FindFirstChildOfClass("Backpack")
+    for _, container in ipairs({ charNow, backpack }) do
+        if container then
+            for _, child in ipairs(container:GetChildren()) do
+                if child:IsA("Tool") then
+                    local attrs = {}
+                    local okA, attrList = pcall(function() return child:GetAttributes() end)
+                    if okA and type(attrList) == "table" then
+                        for _, a in ipairs(attrList) do attrs[#attrs + 1] = tostring(a) .. "=" .. tostring(child:GetAttribute(a)) end
+                    end
+                    add("  " .. container.Name .. " Tool " .. tostring(child.Name) .. " attrs: " .. table.concat(attrs, ", "))
+                end
+            end
+        end
+    end
+    local okS, state = pcall(function()
+        local rs = game:GetService("ReplicatedStorage")
+        local srs = rs:FindFirstChild("SkillsInRS")
+        local sys = srs and srs:FindFirstChild("SkillSystem")
+        local remotes = sys and sys:FindFirstChild("Remotes")
+        local req = remotes and remotes:FindFirstChild("Request")
+        if not req then return nil end
+        return req:InvokeServer("get")
+    end)
+    if okS and type(state) == "table" then
+        local owned = {}
+        for k, v in pairs(state.owned or {}) do owned[#owned + 1] = tostring(k) .. "=" .. tostring(v) end
+        add("skill state: equipped=" .. tostring(state.equipped) .. " owned=" .. table.concat(owned, ","))
+    else
+        add("skill state unavailable: " .. tostring(okS and "nil" or state))
+    end
+
     local targets = {}
     if ps then
         for _, d in ipairs(ps:GetDescendants()) do
