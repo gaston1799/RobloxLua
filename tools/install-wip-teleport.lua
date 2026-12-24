@@ -34,7 +34,7 @@ local source = [====[--[[
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.30"
+local WIP_VERSION = "0.7.31"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -3058,12 +3058,23 @@ end
 
 function Skill.ensurePet(aoeWanted)
     Skill.refreshPets()
-    local best = Skill.bestPet(aoeWanted)
+    local best, bestScore = Skill.bestPet(aoeWanted)
     if not best then return end
     local equipped = LocalPlayer:GetAttribute("Pet") or Skill.petEquipped or ""
     if best == equipped then return end
+    -- hysteresis: stay on the current pet unless the ranked alternative is
+    -- clearly better in the current mode (stops equip/unequip thrash when the
+    -- nearby enemy count flickers around 2)
+    local curInfo = type(Skill.petList) == "table" and Skill.petList[equipped] or nil
+    local curKey = type(curInfo) == "table" and curInfo.SkillKey or nil
+    local curRow = curKey and Skill.byName and Skill.byName[curKey]
+    if curRow then
+        local curScore = curRow.dps or 0
+        if aoeWanted then curScore = (curRow.area or 0) + curScore end
+        if (bestScore or 0) < curScore * 1.25 + 1 then return end
+    end
     local now = os.clock()
-    if now - (Skill.petTryAt or 0) < 2 then return end
+    if now - (Skill.petTryAt or 0) < 2.5 then return end
     local _, remote = Skill.pets()
     if not remote then return end
     Skill.petTryAt = now
