@@ -3,7 +3,7 @@ import subprocess, tempfile
 
 s = Path('wip.lua').read_text(encoding='utf-8')
 a = s.index('local function circleRadius(part)')
-b = s.index('local function untrackCirclePart', a)
+b = s.index('local Dodge = {', a)
 section = s[a:b]
 
 pre = r'''

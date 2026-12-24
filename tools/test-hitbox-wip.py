@@ -4,12 +4,13 @@ import subprocess
 import tempfile
 
 source = Path(__file__).resolve().parent.parent.joinpath("wip.lua").read_text(encoding="utf-8")
-start = source.index("local function enemyBox(enemy)")
+start = source.index("function Combat.enemyBox(enemy)")
 end = source.index("-- Direct calls into the game's own attack code", start)
 logic = source[start:end]
 
 prelude = r'''
 local CFG = { meleeRange = 5 }
+local Combat = {}
 
 local function V(x, y, z) return { X = x, Y = y, Z = z } end
 
@@ -52,7 +53,7 @@ local heavy = { attacks = {
 
 local function hit(profile, ex, ez)
     local ep = V(ex, 0, ez)
-    return weaponCanHit(makeEnemy(ep), root, profile, ep)
+    return Combat.canHit(makeEnemy(ep), root, profile, ep)
 end
 
 -- Blade: frontal 160 deg cone, max range 12 (+ enemy radius 2)
@@ -81,10 +82,10 @@ assert(hit(heavy, -14, 0) == true, "heavy circle hits behind at radius")
 
 -- profile without attacks: flat range fallback
 local flat = { range = 10 }
-assert(weaponCanHit(makeEnemy(V(0, 0, -9)), root, flat, V(0, 0, -9)) == true)
-assert(weaponCanHit(makeEnemy(V(0, 0, -13)), root, flat, V(0, 0, -13)) == false)
-assert(weaponCanHit(makeEnemy(V(0, 0, -4)), root, nil, V(0, 0, -4)) == true, "nil profile uses CFG.meleeRange (5 + radius 2)")
-assert(weaponCanHit(makeEnemy(V(0, 0, -9)), root, nil, V(0, 0, -9)) == false, "nil profile out of CFG.meleeRange")
+assert(Combat.canHit(makeEnemy(V(0, 0, -9)), root, flat, V(0, 0, -9)) == true)
+assert(Combat.canHit(makeEnemy(V(0, 0, -13)), root, flat, V(0, 0, -13)) == false)
+assert(Combat.canHit(makeEnemy(V(0, 0, -4)), root, nil, V(0, 0, -4)) == true, "nil profile uses CFG.meleeRange (5 + radius 2)")
+assert(Combat.canHit(makeEnemy(V(0, 0, -9)), root, nil, V(0, 0, -9)) == false, "nil profile out of CFG.meleeRange")
 print("Weapon swing hit-shape tests passed")
 '''
 

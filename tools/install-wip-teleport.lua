@@ -34,7 +34,7 @@ local source = [====[--[[
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.16"
+local WIP_VERSION = "0.7.17"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -1300,23 +1300,6 @@ end
 
 local circleActive = {}    -- part -> { pos, radius, maxRadius, homing }
 local circleGhosts = {}    -- list of { pos, radius, goneAt }
-local rectActive = {}      -- part -> { cframe, halfX, halfZ, maxX, maxZ }
-local rectGhosts = {}      -- list of { cframe, halfX, halfZ, goneAt }
-local circlePartConns = {} -- part -> list of connections
-local circleFolder = nil
-local circleFolderConns = {}
-
-local BLOCK_SHAPE = (Enum.PartType.Block or "Block")
-
-local function isCirclePart(part)
-    if not part:IsA("Part") then return false end
-    return part.Shape == Enum.PartType.Cylinder or part.Shape == Enum.PartType.Ball
-end
-
-local function isRectPart(part)
-    if not part:IsA("Part") then return false end
-    return part.Shape == BLOCK_SHAPE
-end
 
 -- Telegraph discs are flat Cylinder parts: Size = (thickness, diameter, diameter),
 -- rotated 90 degrees about Z so the cylinder's X axis is vertical. The circular
@@ -1330,26 +1313,45 @@ local function circleRadius(part)
 end
 
 -- Lane rectangles: Size = (width, 0.2, length) with the long axis along local Z.
-local function rectExtents(part)
-    local s = part.Size
-    return s.X / 2, s.Z / 2
+-- Everything below lives on one table so the main chunk stays inside Luau's 200
+-- top-level local register limit (a raw paste compiles the whole file as one
+-- chunk: "Out of local registers ... exceeded limit 200" otherwise).
+local Dodge = {
+    rectActive = {},   -- part -> { cframe, halfX, halfZ, maxX, maxZ }
+    rectGhosts = {},   -- list of { cframe, halfX, halfZ, goneAt }
+    conns = {},        -- part -> list of connections
+    folder = nil,
+    folderConns = {},
+    blockShape = (Enum.PartType.Block or "Block"),
+}
+
+function Dodge.isCircle(part)
+    if not part:IsA("Part") then return false end
+    return part.Shape == Enum.PartType.Cylinder or part.Shape == Enum.PartType.Ball
 end
 
-local function myRootPos()
-    local char = LocalPlayer and LocalPlayer.Character
-    local root = char and char:FindFirstChild("HumanoidRootPart")
-    return root and root.Position or nil
+function Dodge.isRect(part)
+    if not part:IsA("Part") then return false end
+    return part.Shape == Dodge.blockShape
+end
+
+-- Lane rectangles: Size = (width, 0.2, length) with the long axis along local Z.
+function Dodge.extents(part)
+    local s = part.Size
+    return s.X / 2, s.Z / 2
 end
 
 -- A homing circle (circleWarning's 4th argument) is moved onto a character's
 -- root every frame. If its centre keeps sitting on my root while the centre is
 -- moving, running away cannot lose it: the disc stays on me until it hits, so it
 -- must not drive the dodge logic (and is not left behind as a ghost).
-local function noteCircleCentre(info, newPos)
+function Dodge.noteCentre(info, newPos)
     local last = info.pos
     info.pos = newPos
     if info.homing or not last then return end
-    local rootPos = myRootPos()
+    local char = LocalPlayer and LocalPlayer.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    local rootPos = root and root.Position
     if not rootPos then return end
     local reach = CFG.homingRadius or 2
     local dx, dz = newPos.X - rootPos.X, newPos.Z - rootPos.Z
@@ -1362,15 +1364,15 @@ local function noteCircleCentre(info, newPos)
     end
 end
 
-local function pushCircleGhost(info)
+function Dodge.pushGhost(info)
     if not info or info.homing then return end
     -- use the largest radius this telegraph reached (animated discs shrink)
     circleGhosts[#circleGhosts + 1] = { pos = info.pos, radius = info.maxRadius or info.radius, goneAt = os.clock() }
 end
 
-local function pushRectGhost(info)
+function Dodge.pushRectGhost(info)
     if not info then return end
-    rectGhosts[#rectGhosts + 1] = {
+    Dodge.rectGhosts[#Dodge.rectGhosts + 1] = {
         cframe = info.cframe,
         halfX = info.maxX or info.halfX,
         halfZ = info.maxZ or info.halfZ,
@@ -1378,51 +1380,51 @@ local function pushRectGhost(info)
     }
 end
 
-local function untrackCirclePart(part, becomesGhost)
+function Dodge.untrack(part, becomesGhost)
     local info = circleActive[part]
     if info then
-        if becomesGhost then pushCircleGhost(info) end
+        if becomesGhost then Dodge.pushGhost(info) end
         circleActive[part] = nil
     end
-    local rectInfo = rectActive[part]
+    local rectInfo = Dodge.rectActive[part]
     if rectInfo then
-        if becomesGhost then pushRectGhost(rectInfo) end
-        rectActive[part] = nil
+        if becomesGhost then Dodge.pushRectGhost(rectInfo) end
+        Dodge.rectActive[part] = nil
     end
-    local conns = circlePartConns[part]
+    local conns = Dodge.conns[part]
     if conns then
         for _, c in ipairs(conns) do c:Disconnect() end
-        circlePartConns[part] = nil
+        Dodge.conns[part] = nil
     end
 end
 
-local function updateRectPart(part)
+function Dodge.updateRect(part)
     local visible = part.Transparency < 0.99
-    local info = rectActive[part]
+    local info = Dodge.rectActive[part]
     if visible then
-        local hx, hz = rectExtents(part)
+        local hx, hz = Dodge.extents(part)
         if info then
             info.cframe = part.CFrame
             info.halfX, info.halfZ = hx, hz
             if hx > info.maxX then info.maxX = hx end
             if hz > info.maxZ then info.maxZ = hz end
         else
-            rectActive[part] = { cframe = part.CFrame, halfX = hx, halfZ = hz, maxX = hx, maxZ = hz }
+            Dodge.rectActive[part] = { cframe = part.CFrame, halfX = hx, halfZ = hz, maxX = hx, maxZ = hz }
         end
     elseif info then
-        pushRectGhost(info)
-        rectActive[part] = nil
+        Dodge.pushRectGhost(info)
+        Dodge.rectActive[part] = nil
     end
 end
 
-local function updateCirclePart(part)
-    if isRectPart(part) then
-        if circleActive[part] then untrackCirclePart(part, true) end
-        updateRectPart(part)
+function Dodge.updateCircle(part)
+    if Dodge.isRect(part) then
+        if circleActive[part] then Dodge.untrack(part, true) end
+        Dodge.updateRect(part)
         return
     end
-    if not isCirclePart(part) then
-        untrackCirclePart(part, true)
+    if not Dodge.isCircle(part) then
+        Dodge.untrack(part, true)
         return
     end
     local visible = part.Transparency < 0.99
@@ -1430,7 +1432,7 @@ local function updateCirclePart(part)
     if visible then
         local r = circleRadius(part)
         if info then
-            noteCircleCentre(info, part.Position)
+            Dodge.noteCentre(info, part.Position)
             info.radius = r
             if r > (info.maxRadius or 0) then info.maxRadius = r end
         else
@@ -1440,22 +1442,22 @@ local function updateCirclePart(part)
         -- Hidden again: the telegraph ended and the hit lands now. Keep the area
         -- as a ghost for the short latency tail, but keep watching the part in
         -- case it is shown again.
-        pushCircleGhost(info)
+        Dodge.pushGhost(info)
         circleActive[part] = nil
     end
 end
 
-local function trackCirclePart(part)
-    updateCirclePart(part)
-    if circlePartConns[part] or not part:IsA("Part") then return end
+function Dodge.track(part)
+    Dodge.updateCircle(part)
+    if Dodge.conns[part] or not part:IsA("Part") then return end
     local conns = {}
-    conns[#conns + 1] = track(part:GetPropertyChangedSignal("Transparency"):Connect(function() updateCirclePart(part) end))
+    conns[#conns + 1] = track(part:GetPropertyChangedSignal("Transparency"):Connect(function() Dodge.updateCircle(part) end))
     conns[#conns + 1] = track(part:GetPropertyChangedSignal("Position"):Connect(function()
         local info = circleActive[part]
         if info then
-            noteCircleCentre(info, part.Position)
-        elseif rectActive[part] then
-            updateRectPart(part)
+            Dodge.noteCentre(info, part.Position)
+        elseif Dodge.rectActive[part] then
+            Dodge.updateRect(part)
         end
     end))
     conns[#conns + 1] = track(part:GetPropertyChangedSignal("Size"):Connect(function()
@@ -1463,39 +1465,39 @@ local function trackCirclePart(part)
         if info then
             info.radius = circleRadius(part)
             if info.radius > (info.maxRadius or 0) then info.maxRadius = info.radius end
-        elseif rectActive[part] then
-            updateRectPart(part)
+        elseif Dodge.rectActive[part] then
+            Dodge.updateRect(part)
         end
     end))
-    conns[#conns + 1] = track(part:GetPropertyChangedSignal("Shape"):Connect(function() updateCirclePart(part) end))
-    conns[#conns + 1] = track(part.Destroying:Connect(function() untrackCirclePart(part, true) end))
-    circlePartConns[part] = conns
+    conns[#conns + 1] = track(part:GetPropertyChangedSignal("Shape"):Connect(function() Dodge.updateCircle(part) end))
+    conns[#conns + 1] = track(part.Destroying:Connect(function() Dodge.untrack(part, true) end))
+    Dodge.conns[part] = conns
 end
 
-local function bindCircleFolder(folder)
-    if circleFolder == folder then return end
-    for part in pairs(circlePartConns) do untrackCirclePart(part, true) end
-    for _, c in ipairs(circleFolderConns) do c:Disconnect() end
-    circleFolderConns = {}
-    circleFolder = folder
+function Dodge.bind(folder)
+    if Dodge.folder == folder then return end
+    for part in pairs(Dodge.conns) do Dodge.untrack(part, true) end
+    for _, c in ipairs(Dodge.folderConns) do c:Disconnect() end
+    Dodge.folderConns = {}
+    Dodge.folder = folder
     if not folder then return end
     for _, d in ipairs(folder:GetDescendants()) do
-        if d:IsA("Part") then trackCirclePart(d) end
+        if d:IsA("Part") then Dodge.track(d) end
     end
-    circleFolderConns[#circleFolderConns + 1] = track(folder.DescendantAdded:Connect(function(inst)
-        if inst:IsA("Part") then trackCirclePart(inst) end
+    Dodge.folderConns[#Dodge.folderConns + 1] = track(folder.DescendantAdded:Connect(function(inst)
+        if inst:IsA("Part") then Dodge.track(inst) end
     end))
-    circleFolderConns[#circleFolderConns + 1] = track(folder.DescendantRemoving:Connect(function(inst)
-        if circleActive[inst] or circlePartConns[inst] then untrackCirclePart(inst, true) end
+    Dodge.folderConns[#Dodge.folderConns + 1] = track(folder.DescendantRemoving:Connect(function(inst)
+        if circleActive[inst] or Dodge.conns[inst] then Dodge.untrack(inst, true) end
     end))
-    circleFolderConns[#circleFolderConns + 1] = track(folder.Destroying:Connect(function()
-        if circleFolder == folder then bindCircleFolder(nil) end
+    Dodge.folderConns[#Dodge.folderConns + 1] = track(folder.Destroying:Connect(function()
+        if Dodge.folder == folder then Dodge.bind(nil) end
     end))
 end
 
-bindCircleFolder(Workspace:FindFirstChild("BossFXLocal"))
+Dodge.bind(Workspace:FindFirstChild("BossFXLocal"))
 track(Workspace.ChildAdded:Connect(function(inst)
-    if inst.Name == "BossFXLocal" then bindCircleFolder(inst) end
+    if inst.Name == "BossFXLocal" then Dodge.bind(inst) end
 end))
 
 local function getDodgeGoal(pos)
@@ -1509,12 +1511,12 @@ local function getDodgeGoal(pos)
     end
     circleGhosts = kept
     local keptRects = {}
-    for _, g in ipairs(rectGhosts) do
+    for _, g in ipairs(Dodge.rectGhosts) do
         if now - g.goneAt < CFG.dodgeCooldownSeconds then
             keptRects[#keptRects + 1] = g
         end
     end
-    rectGhosts = keptRects
+    Dodge.rectGhosts = keptRects
 
     local best = nil
     local bestDepth = -math.huge
@@ -1560,10 +1562,10 @@ local function getDodgeGoal(pos)
     for _, g in ipairs(circleGhosts) do
         considerCircle(g.pos, g.radius)
     end
-    for _, info in pairs(rectActive) do
+    for _, info in pairs(Dodge.rectActive) do
         considerRect(info.cframe, info.halfX, info.halfZ)
     end
-    for _, g in ipairs(rectGhosts) do
+    for _, g in ipairs(Dodge.rectGhosts) do
         considerRect(g.cframe, g.halfX, g.halfZ)
     end
 
@@ -1638,10 +1640,10 @@ local function pathCrossesCircle(from, target)
         if not info.homing and crosses(info) then return true end
     end
     for _, info in ipairs(circleGhosts) do if crosses(info) then return true end end
-    for _, info in pairs(rectActive) do
+    for _, info in pairs(Dodge.rectActive) do
         if crossesRect(info.cframe, info.halfX, info.halfZ) then return true end
     end
-    for _, g in ipairs(rectGhosts) do
+    for _, g in ipairs(Dodge.rectGhosts) do
         if crossesRect(g.cframe, g.halfX, g.halfZ) then return true end
     end
     return false
@@ -2344,26 +2346,29 @@ end
 -- back to pressing Q through the executor) and tests the enemy against the real
 -- hitboxes instead of a flat melee range.
 
-local lastAttack = 0
-local attackHeld = false
-local attackCounter = 0
-
-local MELEE_BOX_OFFSET = CFrame.new(0, 0.5, -2)
-local MELEE_BOX_SIZE = Vector3.new(5, 7, 6.18)
-
--- fallback numbers (from WeaponConfig.Styles) in case the config cannot be read
-local WEAPON_FALLBACK = {
-    Blade = { cooldown = 0.42, range = 12 },
-    Heavy = { cooldown = 0.78, range = 14 },
-    Spear = { cooldown = 0.5, range = 20 },
+-- Everything lives on one table so the main chunk stays inside Luau's 200
+-- top-level local register limit (raw paste compiles the whole file as one chunk).
+local Combat = {
+    last = 0,        -- os.clock() of the last attack attempt
+    held = false,    -- key press in flight (executor keypress fallback)
+    counter = 0,     -- combo counter sent to LocalAttackHandler.FireAttack
+    modules = nil,   -- { fireAttack = fn, weaponSwing = fn } once resolved
+    modulesRetry = 0,
+    boxOffset = CFrame.new(0, 0.5, -2),
+    boxSize = Vector3.new(5, 7, 6.18),
+    configCache = nil,
+    configTried = false,
+    -- fallback numbers (from WeaponConfig.Styles) in case the config cannot be read
+    fallback = {
+        Blade = { cooldown = 0.42, range = 12 },
+        Heavy = { cooldown = 0.78, range = 14 },
+        Spear = { cooldown = 0.5, range = 20 },
+    },
 }
 
-local weaponConfigCache = nil
-local weaponConfigTried = false
-
-local function loadWeaponConfig()
-    if weaponConfigTried then return weaponConfigCache end
-    weaponConfigTried = true
+function Combat.loadConfig()
+    if Combat.configTried then return Combat.configCache end
+    Combat.configTried = true
     local ok, cfg = pcall(function()
         local rs = game:GetService("ReplicatedStorage")
         local shared = rs:FindFirstChild("DungeonShared")
@@ -2372,16 +2377,16 @@ local function loadWeaponConfig()
         return require(wc)
     end)
     if ok and type(cfg) == "table" and type(cfg.Styles) == "table" then
-        weaponConfigCache = cfg
+        Combat.configCache = cfg
     end
-    return weaponConfigCache
+    return Combat.configCache
 end
 
 -- Weapon profile for a DStyle: cooldown + attack shapes (falls back to the static
 -- table when the game config is missing).
-local function weaponProfile(style)
+function Combat.profile(style)
     if type(style) ~= "string" then return nil end
-    local cfg = loadWeaponConfig()
+    local cfg = Combat.loadConfig()
     local entry = cfg and cfg.Styles[style] or nil
     if type(entry) == "table" then
         local profile = { style = style, cooldown = tonumber(entry.cooldown) or 0.5, range = CFG.meleeRange, attacks = entry.attacks }
@@ -2395,22 +2400,22 @@ local function weaponProfile(style)
         end
         return profile
     end
-    local fb = WEAPON_FALLBACK[style]
+    local fb = Combat.fallback[style]
     if fb then
         return { style = style, cooldown = fb.cooldown, range = fb.range, attacks = nil }
     end
     return nil
 end
 
-local function currentWeapon(character)
+function Combat.current(character)
     if not character then return nil end
     local ok, style = pcall(function() return character:GetAttribute("DStyle") end)
     if not ok then return nil end
-    return weaponProfile(style)
+    return Combat.profile(style)
 end
 
 -- Oriented bounding-box overlap (separating axis test, 15 axes).
-local function obbOverlap(cfA, sizeA, cfB, sizeB)
+function Combat.obbOverlap(cfA, sizeA, cfB, sizeB)
     local a = { cfA.RightVector, cfA.UpVector, cfA.LookVector }
     local b = { cfB.RightVector, cfB.UpVector, cfB.LookVector }
     local ah = { sizeA.X / 2, sizeA.Y / 2, sizeA.Z / 2 }
@@ -2435,7 +2440,7 @@ local function obbOverlap(cfA, sizeA, cfB, sizeB)
     return true
 end
 
-local function enemyBox(enemy)
+function Combat.enemyBox(enemy)
     local ok, cf, size = pcall(function()
         local c, s = enemy.model:GetBoundingBox()
         return c, s
@@ -2445,8 +2450,8 @@ local function enemyBox(enemy)
 end
 
 -- Horizontal radius of the enemy's oriented bounding box (arc / line / circle tests).
-local function enemyGroundRadius(enemy)
-    local cf, size = enemyBox(enemy)
+function Combat.enemyRadius(enemy)
+    local cf, size = Combat.enemyBox(enemy)
     if not cf then return 0 end
     local rx, rz = cf.RightVector, cf.LookVector
     local ex, ez = size.X / 2, size.Z / 2
@@ -2459,8 +2464,8 @@ end
 --   arc    : range + frontal cone of `width` degrees
 --   line   : strip `width` wide from the root forward up to `range`
 --   circle : everything within `range` around the root
-local function weaponCanHit(enemy, root, profile, ep)
-    local r = enemyGroundRadius(enemy)
+function Combat.canHit(enemy, root, profile, ep)
+    local r = Combat.enemyRadius(enemy)
     local dx, dz = ep.X - root.Position.X, ep.Z - root.Position.Z
     local dist = math.sqrt(dx * dx + dz * dz)
     if not (profile and type(profile.attacks) == "table") then
@@ -2498,14 +2503,11 @@ local function weaponCanHit(enemy, root, profile, ep)
 end
 
 -- Direct calls into the game's own attack code (cached; retried every 2 s when missing).
-local attackModules = nil
-local attackModulesRetry = 0
-
-local function resolveAttackModules()
-    if attackModules then return attackModules end
+function Combat.resolveModules()
+    if Combat.modules then return Combat.modules end
     local now = os.clock()
-    if now < attackModulesRetry then return nil end
-    attackModulesRetry = now + 2
+    if now < Combat.modulesRetry then return nil end
+    Combat.modulesRetry = now + 2
     local mods = {}
     local okFire, fireAttack = pcall(function()
         local rs = game:GetService("ReplicatedStorage")
@@ -2536,21 +2538,21 @@ local function resolveAttackModules()
     end)
     if okSwing and weaponSwing then mods.weaponSwing = weaponSwing end
     if mods.fireAttack or mods.weaponSwing then
-        attackModules = mods
+        Combat.modules = mods
         return mods
     end
     return nil
 end
 
 local function sendKey(key)
-    if attackHeld or type(keypress) ~= "function" or type(keyrelease) ~= "function" then return end
-    attackHeld = true
+    if Combat.held or type(keypress) ~= "function" or type(keyrelease) ~= "function" then return end
+    Combat.held = true
     task.spawn(function()
         local pressed = pcall(keypress, key)
         if pressed then task.wait(CFG.attackHold) end
         pcall(keyrelease, key)
-        lastAttack = os.clock()
-        attackHeld = false
+        Combat.last = os.clock()
+        Combat.held = false
     end)
 end
 
@@ -2561,53 +2563,53 @@ local function enemyTouchesCharacter(enemy, character)
         return c, s
     end)
     if not ok or not aCF then return false end
-    local bCF, bSize = enemyBox(enemy)
+    local bCF, bSize = Combat.enemyBox(enemy)
     if not bCF then return false end
-    return obbOverlap(aCF, aSize, bCF, bSize)
+    return Combat.obbOverlap(aCF, aSize, bCF, bSize)
 end
 
-local function enemyInMeleeBox(enemy, root)
-    local bCF, bSize = enemyBox(enemy)
+function Combat.inMeleeBox(enemy, root)
+    local bCF, bSize = Combat.enemyBox(enemy)
     if not bCF then return false end
-    return obbOverlap(root.CFrame * MELEE_BOX_OFFSET, MELEE_BOX_SIZE, bCF, bSize)
+    return Combat.obbOverlap(root.CFrame * Combat.boxOffset, Combat.boxSize, bCF, bSize)
 end
 
 local function doAttack(enemy, root)
     if not enemy or not root then return end
     local character = root.Parent
-    local profile = currentWeapon(character)
-    local mods = resolveAttackModules()
+    local profile = Combat.current(character)
+    local mods = Combat.resolveModules()
 
     if profile then
         -- dungeon weapon: attack when the enemy is inside one of the style's swings
         local ep = getEnemyPos(enemy)
-        if not ep or not weaponCanHit(enemy, root, profile, ep) then return end
+        if not ep or not Combat.canHit(enemy, root, profile, ep) then return end
         local now = os.clock()
-        if now - lastAttack < profile.cooldown + CFG.attackInterval then return end
+        if now - Combat.last < profile.cooldown + CFG.attackInterval then return end
         if mods and mods.weaponSwing then
             -- Swing checks the style cooldown itself, advances the combo and fires the remote
-            lastAttack = now
+            Combat.last = now
             pcall(mods.weaponSwing, character)
             return
         end
-        if attackHeld then return end
+        if Combat.held then return end
         sendKey(CFG.attackKey)
         return
     end
 
     -- normal melee: the enemy bounding box must overlap the game's attack box
     -- (5 x 7 x 6.18 studs at 2 studs in front of the root)
-    if not enemyInMeleeBox(enemy, root) then return end
+    if not Combat.inMeleeBox(enemy, root) then return end
     local now = os.clock()
-    if now - lastAttack < CFG.attackInterval then return end
+    if now - Combat.last < CFG.attackInterval then return end
     if mods and mods.fireAttack then
-        attackCounter = attackCounter % 60 + 1
-        lastAttack = now
+        Combat.counter = Combat.counter % 60 + 1
+        Combat.last = now
         -- 6th argument true skips the AutoAttack icon deselect the Q action does
-        pcall(mods.fireAttack, MELEE_BOX_SIZE, character, attackCounter, "None", root.CFrame * MELEE_BOX_OFFSET, true)
+        pcall(mods.fireAttack, Combat.boxSize, character, Combat.counter, "None", root.CFrame * Combat.boxOffset, true)
         return
     end
-    if attackHeld then return end
+    if Combat.held then return end
     sendKey(CFG.attackKey)
 end
 
@@ -3010,7 +3012,7 @@ local function step(dt)
     local enemyPos = enemy and getEnemyPos(enemy) or nil
     -- dungeon weapons reach much further than the 5-stud melee box: an enemy
     -- inside the weapon's longest swing range is a valid click target
-    local profile = currentWeapon(root and root.Parent)
+    local profile = Combat.current(root and root.Parent)
     local clickReach = (profile and profile.range) or CFG.clickRange
     local clickTargetInRange = aimClickEnabled and root and enemyPos
         and (enemyPos - root.Position).Magnitude <= clickReach
@@ -3128,7 +3130,7 @@ stopWip = function()
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     local root = char and char:FindFirstChild("HumanoidRootPart")
     if hum and root then hum:MoveTo(root.Position) end
-    if attackHeld and type(keyrelease) == "function" then pcall(keyrelease, CFG.attackKey) end
+    if Combat.held and type(keyrelease) == "function" then pcall(keyrelease, CFG.attackKey) end
     local core = game:GetService("CoreGui")
     for _, name in ipairs({"wipTeamUI", "wipStatus", "wipPrivateServers"}) do
         local gui = core:FindFirstChild(name)

@@ -139,15 +139,15 @@ assert(pathCrossesCircle(Vector3.new(-10, 0, 4), Vector3.new(10, 0, 4)), "path i
 folder:remove(lane2)
 
 -- hidden lane becomes a ghost that still blocks for the short cooldown, then expires
-local ghostsBefore = #rectGhosts
+local ghostsBefore = #Dodge.rectGhosts
 now = 5
 lane:set("Transparency", 1)
-assert(#rectGhosts == ghostsBefore + 1, "hidden lane must be kept as a ghost")
+assert(#Dodge.rectGhosts == ghostsBefore + 1, "hidden lane must be kept as a ghost")
 now = 5.5
 assert(pathCrossesCircle(Vector3.new(20, 0, -10), Vector3.new(20, 0, 10)), "lane ghost blocks before cooldown ends")
 now = 5.8
 getDodgeGoal(Vector3.new(20, 0, 30))
-assert(#rectGhosts == 0, "lane ghost expires after the latency cooldown")
+assert(#Dodge.rectGhosts == 0, "lane ghost expires after the latency cooldown")
 assert(not pathCrossesCircle(Vector3.new(20, 0, -10), Vector3.new(20, 0, 10)), "expired lane ghost no longer blocks")
 folder:remove(lane)
 
