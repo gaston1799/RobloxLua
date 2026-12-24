@@ -25,7 +25,7 @@ local source = [====[--[[
       [x] Anti-stuck         â€” jump + sidestep/backstep when stuck
       [x] Auto-attack        â€” spam Q when my enemy is in melee range
       [x] Aim camera         â€” smooth-face prox prompts / enemies
-      [x] Mouse click        â€” [J] click enemies in range (toggle)
+      [x] Skill cast         - [J] cast the toolbar skill at the enemy (toggle)
       [x] Prox prerequisite  â€” skip a prompt that won't clear, try another
       [ ] Auto dungeon       â€” TODO: auto start/enter dungeons
       [ ] Pickup labeling    â€” map pickup names -> meaning (you label them)
@@ -34,7 +34,7 @@ local source = [====[--[[
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.23"
+local WIP_VERSION = "0.7.24"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -76,7 +76,7 @@ local CFG = {
     proximityFailTimeout = 2.5, -- seconds after an activation finishes to call it "blocked"
     proximityMaxAttempts = 2,   -- activations that do not clear a prompt before trying another one
     proximityRetryDelay = 12,   -- seconds before a fully blocked prompt set is retried
-    keyToggleAim = Enum.KeyCode.J, -- toggle mouse-click-on-enemy
+    keyToggleAim = Enum.KeyCode.J, -- toggle auto skill cast (was mouse-click-on-enemy)
     cameraSmooth = 0.15,      -- camera turn speed (lerp alpha per frame)
     clickRange = 5,           -- studs; click enemies within this range
     clickInterval = 0.15,     -- seconds between clicks
@@ -2152,12 +2152,12 @@ local function updateStatus()
     if statusLabel then
         statusLabel.Text = "[" .. CFG.keyToggleMaster.Name .. "] Bot: " .. (botEnabled and "ON" or "OFF")
             .. "   [" .. CFG.keyToggleFollow.Name .. "] Follow: " .. (followEnabled and "ON" or "OFF")
-            .. "   [" .. CFG.keyToggleAim.Name .. "] Aim: " .. (aimClickEnabled and "ON" or "OFF")
+            .. "   [" .. CFG.keyToggleAim.Name .. "] Skill: " .. (aimClickEnabled and "ON" or "OFF")
             .. "   WIP v" .. WIP_VERSION
             .. (coordination.revision and (" rev " .. coordination.revision) or "")
     end
     if clickButton then
-        clickButton.Text = "[" .. CFG.keyToggleAim.Name .. "] Item click: " .. (aimClickEnabled and "ON" or "OFF")
+        clickButton.Text = "[" .. CFG.keyToggleAim.Name .. "] Skill cast: " .. (aimClickEnabled and "ON" or "OFF")
         clickButton.BackgroundColor3 = aimClickEnabled and Color3.fromRGB(0, 120, 80) or Color3.fromRGB(75, 75, 75)
     end
     if dungeonButton then
@@ -2728,13 +2728,29 @@ end
 -- WorldToScreenPoint; the camera already faces the enemy) and call
 -- tool:Activate(). Skill numbers come from
 -- ReplicatedStorage.SkillsInRS.SkillSystem.SkillConfig.Skills[name].
+-- ===== SKILLS (toolbar skill Tool -> SkillConfig -> auto cast) =====
+-- SkillClient (PlayerScripts.SkillSystemClient.SkillClient) watches the character
+-- for Tools with Attribute SkillTool == true and SkillName = <name>:
+--   tool.Activated -> tryCast(mouse location)
+-- tryCast raycasts the cursor into the world, clamps to the skill Range and for
+-- channel kinds (Beam, Cone) starts a local channel that sends Cast "aim" every
+-- 0.1 s until Duration + 0.75 or tool.Deactivated ("stop"); the other kinds cast
+-- once (SkillPredict.Cast -> Cast remote). So the bot only has to equip the skill
+-- Tool (Humanoid:EquipTool), put the cursor on the enemy (mousemoveabs at
+-- WorldToScreenPoint; the camera already faces the enemy) and call
+-- tool:Activate(). Skill numbers come from
+-- ReplicatedStorage.SkillsInRS.SkillSystem.SkillConfig.Skills[name].
+-- Skills are ranked by DPS (damage per use / cycle) and AoE footprint; when
+-- several enemies are close the biggest AoE skill in reach is picked, otherwise
+-- the highest DPS skill in reach.
 local Skill = {
-    tool = nil, name = nil, def = nil, skills = nil,
-    nextCast = 0, channel = nil, channelUntil = 0, equipAt = 0,
+    tool = nil, name = nil, def = nil, skills = nil, cfg = nil,
+    rows = nil, aoeRows = nil, byName = nil, nextByName = {},
+    channel = nil, channelUntil = 0, equipAt = 0,
 }
 
-function Skill.defs()
-    if Skill.skills then return Skill.skills end
+function Skill.load()
+    if Skill.cfg then return Skill.cfg end
     local ok, cfg = pcall(function()
         local rs = game:GetService("ReplicatedStorage")
         local srs = rs:FindFirstChild("SkillsInRS")
@@ -2744,9 +2760,89 @@ function Skill.defs()
         return require(mod)
     end)
     if ok and type(cfg) == "table" and type(cfg.Skills) == "table" then
+        Skill.cfg = cfg
         Skill.skills = cfg.Skills
+        Skill.buildRanking()
     end
-    return Skill.skills
+    return Skill.cfg
+end
+
+-- DPS = DamagePerUse / cycle, cycle = Cooldown (+ Duration for channel kinds);
+-- DamagePerUse comes from SkillConfig (sums ticks for Zone/Cone/Beam, multiplies
+-- Count for Projectile). AoE footprint = ground area covered in studs^2.
+function Skill.buildRanking()
+    local cfg = Skill.cfg
+    if not cfg then return nil end
+    local rows = {}
+    for name, d in pairs(cfg.Skills) do
+        local perUse, multi = 0, false
+        local okD, dmg, mul = pcall(function() return cfg.DamagePerUse(d) end)
+        if okD and type(dmg) == "number" then perUse, multi = dmg, mul == true end
+        if perUse == 0 then
+            perUse = (tonumber(d.Damage) or 0) * (tonumber(d.Count) or 1)
+            local dur, tick = tonumber(d.Duration), tonumber(d.TickInterval)
+            if dur and tick and tick > 0 then
+                perUse = (tonumber(d.Damage) or 0) * math.floor(dur / tick + 1e-6)
+            end
+        end
+        local kind = d.Kind or "?"
+        local cd = tonumber(d.Cooldown) or 0
+        local dur = tonumber(d.Duration) or 0
+        local cycle = cd + (((kind == "Beam" or kind == "Cone") and dur) or 0)
+        if cycle <= 0 then cycle = 1 end
+        local area = 0
+        if d.AoE == true then
+            local radius, length, width = tonumber(d.Radius) or 0, tonumber(d.Length) or 0, tonumber(d.Width) or 0
+            if kind == "Strike" or kind == "Zone" then
+                area = math.pi * radius * radius
+            elseif kind == "Line" or kind == "Beam" then
+                area = length * width
+            elseif kind == "Cone" then
+                local half = math.rad(tonumber(d.HalfAngleDeg) or 30)
+                area = length * length * half
+            elseif kind == "Chain" then
+                local first = tonumber(d.FirstSearchRadius) or 14
+                local jump = tonumber(d.JumpRadius) or 0
+                area = math.pi * first * first + (tonumber(d.Jumps) or 1) * math.pi * jump * jump * 0.5
+            elseif kind == "Boomerang" then
+                area = (tonumber(d.Range) or 0) * 2 * (tonumber(d.HitRadius) or 3)
+            else
+                area = math.pi * math.max(radius, 1) * math.max(radius, 1)
+            end
+        end
+        rows[#rows + 1] = {
+            name = name, kind = kind, cd = cd, dur = dur, perUse = perUse, multi = multi,
+            dps = perUse / cycle, area = area, aoe = d.AoE == true,
+        }
+    end
+    table.sort(rows, function(a, b) if a.dps == b.dps then return a.name < b.name end return a.dps > b.dps end)
+    for i, r in ipairs(rows) do r.dpsRank = i end
+    local aoeRows = {}
+    for _, r in ipairs(rows) do aoeRows[#aoeRows + 1] = r end
+    table.sort(aoeRows, function(a, b) if a.area == b.area then return a.dps > b.dps end return a.area > b.area end)
+    for i, r in ipairs(aoeRows) do r.aoeRank = i end
+    Skill.rows, Skill.aoeRows, Skill.byName = rows, aoeRows, {}
+    for _, r in ipairs(rows) do Skill.byName[r.name] = r end
+    return rows
+end
+
+function Skill.logRanking()
+    if not Skill.cfg and not Skill.load() then return end
+    if not Skill.rows then return end
+    local function fmt(list, field, n)
+        local parts = {}
+        for i = 1, math.min(n, #list) do
+            local r = list[i]
+            if field == "area" then
+                if r.area <= 0 then break end
+                parts[#parts + 1] = string.format("#%d %s(%s) area=%.0f dps=%.2f", i, r.name, r.kind, r.area, r.dps)
+            else
+                parts[#parts + 1] = string.format("#%d %s(%s) dps=%.2f cd=%.1f area=%.0f", i, r.name, r.kind, r.dps, r.cd, r.area)
+            end
+        end
+        return table.concat(parts, " | ")
+    end
+    teamLog("skillrank", "DPS " .. fmt(Skill.rows, "dps", 12) .. "\nAOE " .. fmt(Skill.aoeRows, "area", 12))
 end
 
 -- usable reach per skill kind (studs); Line/Cone/Beam are aimed with the cursor
@@ -2762,64 +2858,73 @@ function Skill.reach(def)
     return 60
 end
 
-function Skill.find(char)
+-- pick the best usable skill Tool for the current target: highest DPS, unless
+-- several enemies are close, where the biggest AoE footprint wins; skills on
+-- cooldown (per-name clock in nextByName) or out of reach are skipped
+function Skill.pick(char, dist, aoeWanted, now)
+    local list = {}
     local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
     for _, container in ipairs({ char, backpack }) do
         if container then
             for _, child in ipairs(container:GetChildren()) do
                 if child:IsA("Tool") and child:GetAttribute("SkillTool") == true then
-                    return child
+                    local name = child:GetAttribute("SkillName")
+                    local def = name and Skill.skills and Skill.skills[name]
+                    if def and now >= (Skill.nextByName[name] or 0) and dist <= Skill.reach(def) then
+                        list[#list + 1] = { tool = child, name = name, def = def }
+                    end
                 end
             end
         end
     end
-    return nil
+    if #list == 0 then return nil end
+    local function score(e)
+        local row = Skill.byName and Skill.byName[e.name]
+        if not row then return 0 end
+        if aoeWanted then return (row.area or 0) + (row.dps or 0) end
+        return row.dps or 0
+    end
+    table.sort(list, function(a, b) return score(a) > score(b) end)
+    return list[1]
 end
 
-function Skill.tick(root, humanoid, char, enemy, enemyPos)
+function Skill.tick(root, humanoid, char, enemy, enemyPos, nearEnemies)
     if not char or not humanoid then return end
-    local tool = Skill.find(char)
-    if tool ~= Skill.tool then
-        Skill.tool = tool
-        Skill.name = tool and tool:GetAttribute("SkillName") or nil
-        local defs = Skill.defs()
-        Skill.def = Skill.name and defs and defs[Skill.name] or nil
-        Skill.channel = nil
-        if tool then
-            local d = Skill.def
-            teamLog("skill", string.format("tool=%s skill=%s kind=%s cd=%s range=%s",
-                tostring(tool.Name), tostring(Skill.name), tostring(d and d.Kind),
-                tostring(d and d.Cooldown), tostring(d and (d.Range or d.Length))), 2)
-        end
-    end
-    if not tool or not Skill.name then return end
-    local def = Skill.def
+    Skill.load()
     local now = os.clock()
-    local kind = def and def.Kind or "Projectile"
-    local dist = math.huge
-    if enemy and enemyPos and root then
-        local dx, dz = enemyPos.X - root.Position.X, enemyPos.Z - root.Position.Z
-        dist = math.sqrt(dx * dx + dz * dz)
-    end
-    local inRange = enemyPos ~= nil and dist <= Skill.reach(def)
-
-    if kind == "Beam" or kind == "Cone" then
-        if Skill.channel then
-            if inRange and now < Skill.channelUntil then
-                local cam = workspace.CurrentCamera
-                if cam then
-                    local sp, onScreen = cam:WorldToScreenPoint(enemyPos)
-                    if onScreen then mouseMoveTo(sp.X, sp.Y) end
-                end
-            else
-                pcall(function() tool:Deactivate() end)
-                Skill.channel = nil
+    -- an active channel (Beam/Cone) keeps the cursor on the enemy until it ends
+    if Skill.channel then
+        local def = Skill.def
+        local kind = def and def.Kind or ""
+        local inRange = false
+        if enemyPos and root then
+            local dx, dz = enemyPos.X - root.Position.X, enemyPos.Z - root.Position.Z
+            inRange = math.sqrt(dx * dx + dz * dz) <= Skill.reach(def)
+        end
+        if (kind == "Beam" or kind == "Cone") and inRange and now < Skill.channelUntil and enemyPos then
+            local cam = workspace.CurrentCamera
+            if cam then
+                local sp, onScreen = cam:WorldToScreenPoint(enemyPos)
+                if onScreen then mouseMoveTo(sp.X, sp.Y) end
             end
             return
         end
+        if Skill.tool then pcall(function() Skill.tool:Deactivate() end) end
+        Skill.channel = nil
     end
-
-    if not inRange then return end
+    if not enemy or not enemyPos or not root then return end
+    local dx, dz = enemyPos.X - root.Position.X, enemyPos.Z - root.Position.Z
+    local dist = math.sqrt(dx * dx + dz * dz)
+    local picked = Skill.pick(char, dist, (nearEnemies or 0) >= 2, now)
+    if not picked then return end
+    local tool, name, def = picked.tool, picked.name, picked.def
+    if tool ~= Skill.tool or name ~= Skill.name then
+        Skill.tool, Skill.name, Skill.def = tool, name, def
+        local row = Skill.byName and Skill.byName[name]
+        teamLog("skill", string.format("tool=%s skill=%s kind=%s cd=%s reach=%.0f%s",
+            tostring(tool.Name), name, tostring(def.Kind), tostring(def.Cooldown), Skill.reach(def),
+            row and string.format(" dpsRank=%d aoeRank=%d dps=%.2f area=%.0f", row.dpsRank or 0, row.aoeRank or 0, row.dps, row.area) or ""), 2)
+    end
     if tool.Parent ~= char then
         pcall(function() humanoid:EquipTool(tool) end)
         Skill.equipAt = now
@@ -2831,15 +2936,17 @@ function Skill.tick(root, humanoid, char, enemy, enemyPos)
     local sp, onScreen = cam:WorldToScreenPoint(enemyPos)
     if not onScreen then return end
     mouseMoveTo(sp.X, sp.Y)
-    if now < Skill.nextCast then return end
-    Skill.nextCast = now + (tonumber(def and def.Cooldown) or 2) + 0.2
+    local kind = def.Kind or "Projectile"
+    local cd = tonumber(def.Cooldown) or 2
+    local nextAt = now + cd + 0.2
     if kind == "Beam" or kind == "Cone" then
-        Skill.channel = Skill.name
-        Skill.channelUntil = now + (tonumber(def and def.Duration) or 1) + 0.5
-        Skill.nextCast = Skill.channelUntil + (tonumber(def and def.Cooldown) or 2)
+        Skill.channel = name
+        Skill.channelUntil = now + (tonumber(def.Duration) or 1) + 0.5
+        nextAt = Skill.channelUntil + cd
     end
+    Skill.nextByName[name] = nextAt
     pcall(function() tool:Activate() end)
-    teamLog("skill", string.format("cast %s %s dist=%.1f reach=%.1f", Skill.name, kind, dist, Skill.reach(def)), 2)
+    teamLog("skill", string.format("cast %s %s dist=%.1f reach=%.1f", name, kind, dist, Skill.reach(def)), 2)
 end
 
 -- ===== MAIN LOOP =====
@@ -3229,13 +3336,13 @@ local function step(dt)
     -- aim camera at the current target (smooth)
     local enemy = myEnemy()
     local enemyPos = enemy and getEnemyPos(enemy) or nil
-    -- dungeon weapons reach much further than the 5-stud melee box: an enemy
-    -- inside the weapon's longest swing range is a valid click target
+    -- weapon + skill reach: an enemy inside either is an aim target so the
+    -- camera faces it (the skill aim is cursor based: WorldToScreenPoint)
     local profile = Combat.current(root and root.Parent)
-    local clickReach = (profile and profile.range) or CFG.clickRange
-    local clickTargetInRange = aimClickEnabled and root and enemyPos
-        and (enemyPos - root.Position).Magnitude <= clickReach
-    local aimTarget = clickTargetInRange and enemyPos
+    local aimReach = math.max((profile and profile.range) or CFG.clickRange, Skill.reach(Skill.def))
+    local aimAtEnemy = aimClickEnabled and root and enemyPos
+        and (enemyPos - root.Position).Magnitude <= aimReach
+    local aimTarget = aimAtEnemy and enemyPos
         or (currentGoal and currentGoal.kind ~= "dodge_wait" and currentGoal.pos or nil)
     if not aimTarget and enemy then
         aimTarget = getEnemyPos(enemy)
@@ -3246,18 +3353,22 @@ local function step(dt)
         releaseCamera()
     end
 
-    -- mouse click enemies (toggle)
-    if clickTargetInRange and not (currentGoal and currentGoal.kind == "dodge") then
-            local now = os.clock()
-            if now - lastClick >= CFG.clickInterval then
-                lastClick = now
-                clickEnemy(enemy, char)
+    -- skill cast (replaces the old mouse-click-on-enemy): [J] toggles; the best
+    -- skill Tool in the toolbar (DPS, or AoE when enemies are grouped) is
+    -- equipped and activated with the cursor on the assigned enemy
+    if aimClickEnabled and not (currentGoal and currentGoal.kind == "dodge") then
+        local nearEnemies = 0
+        if root and enemy then
+            for _, e in ipairs(scanEnemies()) do
+                if isAlive(e) then
+                    local ep = getEnemyPos(e)
+                    if ep and (ep - root.Position).Magnitude <= 25 then
+                        nearEnemies = nearEnemies + 1
+                    end
+                end
             end
-    end
-
-    -- skills: cast the equipped skill Tool at the assigned enemy when in range
-    if not (currentGoal and currentGoal.kind == "dodge") then
-        Skill.tick(root, humanoid, char, enemy, enemyPos)
+        end
+        Skill.tick(root, humanoid, char, enemy, enemyPos, nearEnemies)
     end
 
     -- arrow
@@ -4022,6 +4133,12 @@ task.delay(20, function()
     if lifecycleEnv.WipStop == stopWip then
         local ok, err = pcall(runSkillProbe)
         if not ok then teamLog("probe-error", "skillprobe: " .. tostring(err)) end
+    end
+end)
+task.delay(22, function()
+    if lifecycleEnv.WipStop == stopWip then
+        local ok, err = pcall(Skill.logRanking)
+        if not ok then teamLog("probe-error", "skillrank: " .. tostring(err)) end
     end
 end)
 watchDamage(LocalPlayer.Character)
