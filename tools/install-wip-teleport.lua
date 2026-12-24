@@ -34,7 +34,7 @@ local source = [====[--[[
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.21"
+local WIP_VERSION = "0.7.22"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -3695,6 +3695,73 @@ local function runDeepProbe()
     sendProbe("deepprobe", table.concat(lines, "\n"))
 end
 
+-- Skill probe: full decompiled source of the client skill menu + cast client
+-- (how skills sit in the toolbar / which keys trigger them / which remote starts
+-- a cast), plus the SkillsInRS layout (remotes and modules).
+local function runSkillProbe()
+    local lines = {}
+    local function add(s) lines[#lines + 1] = s end
+    add("== skill probe v" .. WIP_VERSION .. " place=" .. tostring(game.PlaceId))
+    local env = type(getgenv) == "function" and getgenv() or _G
+    local decompileFn = env.decompile or decompile
+    local getBytecode = env.getscriptbytecode or getscriptbytecode
+
+    local okRs, rs = pcall(function() return game:GetService("ReplicatedStorage") end)
+    if okRs and rs then
+        local srs = rs:FindFirstChild("SkillsInRS")
+        add("SkillsInRS: " .. (srs and "found" or "missing"))
+        if srs then
+            for _, d in ipairs(srs:GetDescendants()) do
+                local okC, cls = pcall(function() return d.ClassName end)
+                if okC and (cls == "RemoteEvent" or cls == "RemoteFunction" or cls == "ModuleScript" or cls == "BindableEvent") then
+                    local okF, full = pcall(function() return d:GetFullName() end)
+                    add("  " .. cls .. " " .. tostring(okF and full or d.Name))
+                end
+            end
+        end
+    end
+
+    local ps = LocalPlayer and LocalPlayer:FindFirstChild("PlayerScripts")
+    local targets = {}
+    if ps then
+        for _, d in ipairs(ps:GetDescendants()) do
+            local okN, name = pcall(function() return d.Name end)
+            if okN and (name == "SkillClient" or name == "SkillMenu") and targets[name] == nil then
+                targets[name] = d
+            end
+        end
+    end
+    for _, name in ipairs({ "SkillClient", "SkillMenu" }) do
+        local inst = targets[name]
+        if inst then
+            local src = nil
+            if type(getBytecode) == "function" then
+                local okB, bytes = pcall(getBytecode, inst)
+                if okB and type(bytes) == "string" and #bytes > 0 and type(decompileFn) == "function" then
+                    local okD, text = pcall(decompileFn, bytes)
+                    if okD and type(text) == "string" and #text > 0 then src = text end
+                end
+            end
+            if not src and type(decompileFn) == "function" then
+                local okD, text = pcall(decompileFn, inst)
+                if okD and type(text) == "string" and #text > 0 then src = text end
+            end
+            add("== " .. name .. " source (" .. tostring(src and #src or 0) .. " chars)")
+            if src then
+                local cap = 26000
+                if #src > cap then src = src:sub(1, cap) .. "\n...[truncated]" end
+                add(src)
+            else
+                add("decompile unavailable")
+            end
+            task.wait(1.5)
+        else
+            add("== " .. name .. ": not found under PlayerScripts")
+        end
+    end
+    sendProbe("skillprobe", table.concat(lines, "\n"))
+end
+
 -- Health-drop probe: tells us when damage lands relative to the telegraphs, and
 -- what state the bot was in (speed / walk speed / humanoid state / whether a
 -- lane or a homing circle was on it) so failed dodges can be diagnosed from
@@ -3783,6 +3850,12 @@ task.delay(14, function()
     if lifecycleEnv.WipStop == stopWip then
         local ok, err = pcall(runDeepProbe)
         if not ok then teamLog("probe-error", "deepprobe: " .. tostring(err)) end
+    end
+end)
+task.delay(20, function()
+    if lifecycleEnv.WipStop == stopWip then
+        local ok, err = pcall(runSkillProbe)
+        if not ok then teamLog("probe-error", "skillprobe: " .. tostring(err)) end
     end
 end)
 watchDamage(LocalPlayer.Character)
