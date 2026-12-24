@@ -34,7 +34,7 @@ local source = [====[--[[
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.25"
+local WIP_VERSION = "0.7.26"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -78,6 +78,14 @@ local CFG = {
     proximityRetryDelay = 12,   -- seconds before a fully blocked prompt set is retried
     keyToggleAim = Enum.KeyCode.J, -- toggle auto skill cast (was mouse-click-on-enemy)
     cameraSmooth = 0.15,      -- camera turn speed (lerp alpha per frame)
+    cameraFov = 70,           -- base field of view while the scripted camera is active
+    cameraFovSmooth = 0.15,   -- field of view lerp alpha per frame
+    cameraNearFovDistance = 14, -- targets closer than this widen the FOV (zoom out)
+    cameraNearFovMax = 105,   -- FOV at point-blank
+    cameraFarFovDistance = 70, -- targets farther than this narrow the FOV (zoom in)
+    cameraFarFov = 55,
+    cameraCloseDistance = 5,  -- targets closer than this pull the camera back out of the body
+    cameraCloseBack = 3,      -- studs the camera backs off at point-blank
     clickRange = 5,           -- studs; click enemies within this range
     clickInterval = 0.15,     -- seconds between clicks
     dodgeMargin = 3,          -- extra studs beyond a hazard radius/edge to keep
@@ -2637,11 +2645,13 @@ end
 -- ===== CAMERA + CLICK AIM =====
 
 local lastClick = 0
+local cameraSavedFov = nil -- player FOV restored when the scripted camera is released
 
 local function faceWorld(pos)
     local cam = workspace.CurrentCamera
     if not cam or not pos then return end
     if cam.CameraType ~= Enum.CameraType.Scriptable then
+        if cameraSavedFov == nil then cameraSavedFov = cam.FieldOfView end
         cam.CameraType = Enum.CameraType.Scriptable
     end
 
@@ -2651,18 +2661,47 @@ local function faceWorld(pos)
     local head = char and char:FindFirstChild("Head") or nil
     local anchor = (head and head.Position) or (root and root.Position) or cam.CFrame.Position
 
-    local target = CFrame.lookAt(anchor, pos)
+    local delta = pos - anchor
+    local dist = delta.Magnitude
+    if dist < 0.01 then delta = Vector3.new(0, 0, -1); dist = 0.01 end
+    local dir = delta.Unit
+
+    -- close targets: pull the camera back out of the enemy body so the cursor
+    -- ray (ViewportPointToRay) starts outside and can hit it; the camera still
+    -- looks along the same direction, so the target stays centred on screen
+    local back = 0
+    if dist < CFG.cameraCloseDistance then
+        back = CFG.cameraCloseBack * (1 - dist / CFG.cameraCloseDistance)
+    end
+    local camAnchor = anchor - dir * back
+
+    -- zoom: widen the FOV when the target is close (so it does not fill the
+    -- screen), narrow it for distant targets (aim precision). First person at
+    -- the head is kept for nearby proximity prompts.
+    local wantFov = CFG.cameraFov
+    if dist < CFG.cameraNearFovDistance then
+        local t = 1 - dist / CFG.cameraNearFovDistance
+        wantFov = CFG.cameraFov + (CFG.cameraNearFovMax - CFG.cameraFov) * t
+    elseif dist > CFG.cameraFarFovDistance then
+        wantFov = CFG.cameraFarFov
+    end
+    cam.FieldOfView = cam.FieldOfView + (wantFov - cam.FieldOfView) * CFG.cameraFovSmooth
+
+    local target = CFrame.lookAt(camAnchor, pos)
     local currentRotation = cam.CFrame - cam.CFrame.Position
     local targetRotation = target - target.Position
     local rotation = currentRotation:Lerp(targetRotation, CFG.cameraSmooth)
-    -- Keep the viewpoint at the head every frame; only the rotation is smoothed.
-    cam.CFrame = CFrame.new(anchor) * rotation
+    cam.CFrame = CFrame.new(camAnchor) * rotation
 end
 
 local function releaseCamera()
     local cam = workspace.CurrentCamera
     if cam and cam.CameraType == Enum.CameraType.Scriptable then
         cam.CameraType = Enum.CameraType.Custom
+    end
+    if cam and cameraSavedFov ~= nil then
+        cam.FieldOfView = cameraSavedFov
+        cameraSavedFov = nil
     end
 end
 
