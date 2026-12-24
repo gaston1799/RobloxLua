@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.11"
+local WIP_VERSION = "0.7.12"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -2880,11 +2880,15 @@ local PROBE_CHUNK = 3500
 
 local function sendProbe(tag, text)
     if type(text) ~= "string" or text == "" then return end
-    local i = 1
-    while i <= #text do
-        teamLog(tag, string.sub(text, i, i + PROBE_CHUNK - 1))
-        i = i + PROBE_CHUNK
-    end
+    -- send the chunks sequentially in one task so they arrive in order
+    task.spawn(function()
+        local i = 1
+        while i <= #text do
+            pcall(teamRequest, "POST", "/log", { user_id = tostring(LocalPlayer.UserId), tag = tag, text = string.sub(text, i, i + PROBE_CHUNK - 1) })
+            i = i + PROBE_CHUNK
+            task.wait(0.05)
+        end
+    end)
 end
 
 local function collectGameScripts()
@@ -3010,6 +3014,116 @@ local function runGameProbe()
     sendProbe("gameprobe", table.concat(lines, "\n"))
 end
 
+-- Deep probe: executor capabilities, decompiled sources of interesting
+-- modules (boss / skills / dungeon), and the tables returned by requiring the
+-- config modules (attack shapes, radii, timings).
+local function valueToText(v, depth, budget)
+    local t = type(v)
+    if t == "table" then
+        if depth <= 0 then return "{...}" end
+        local parts = {}
+        for k, val in pairs(v) do
+            budget.n = budget.n + 1
+            if budget.n > 180 then parts[#parts + 1] = "..."; break end
+            parts[#parts + 1] = tostring(k) .. "=" .. valueToText(val, depth - 1, budget)
+        end
+        return "{" .. table.concat(parts, ",") .. "}"
+    elseif t == "string" then
+        if #v > 160 then v = string.sub(v, 1, 160) .. "..." end
+        return string.format("%q", v)
+    elseif t == "number" or t == "boolean" then
+        return tostring(v)
+    else
+        return tostring(v)
+    end
+end
+
+local function runDeepProbe()
+    local lines = {}
+    local function add(s) lines[#lines + 1] = s end
+    add("== deep probe v" .. WIP_VERSION .. " place=" .. tostring(game.PlaceId))
+
+    local env = type(getgenv) == "function" and getgenv() or _G
+    local caps = {}
+    for _, name in ipairs({ "getscriptbytecode", "decompile", "getloadedmodules", "getscripts", "getnilinstances", "getconnections", "dumpstring", "hookfunction", "getgc", "debug", "require" }) do
+        local ok, v = pcall(function() return env[name] end)
+        if not ok or v == nil then pcall(function() v = _G[name] end) end
+        caps[#caps + 1] = name .. "=" .. (type(v) == "function" and "yes" or "no")
+    end
+    add("caps: " .. table.concat(caps, " "))
+
+    local getBytecode = env.getscriptbytecode or getscriptbytecode
+    local decompileFn = env.decompile or decompile
+
+    local scripts = collectGameScripts()
+    local interesting = {}
+    for _, inst in ipairs(scripts) do
+        local okN, name = pcall(function() return inst:GetFullName() end)
+        name = okN and name or tostring(inst.Name)
+        local low = string.lower(name)
+        if low:find("boss", 1, true) or low:find("skill", 1, true) or low:find("dungeon", 1, true)
+            or low:find("wave", 1, true) or low:find("damage", 1, true) or low:find("weapon", 1, true)
+            or low:find("combat", 1, true) or low:find("attack", 1, true) or low:find("shape", 1, true) then
+            interesting[#interesting + 1] = inst
+            if #interesting >= 40 then break end
+        end
+    end
+    add("interesting scripts: " .. #interesting)
+
+    local keywords = { "attack", "damage", "telegraph", "cooldown", "radius", "circle", "shape", "wave", "hitbox", "bossfx" }
+    for i, inst in ipairs(interesting) do
+        local okN, name = pcall(function() return inst:GetFullName() end)
+        name = okN and name or tostring(inst.Name)
+        local src = nil
+        if type(getBytecode) == "function" then
+            local okB, bytes = pcall(getBytecode, inst)
+            if okB and type(bytes) == "string" and #bytes > 0 then
+                add(string.format("[%d] %s bytecode=%d", i, name, #bytes))
+                if type(decompileFn) == "function" then
+                    local okD, text = pcall(decompileFn, bytes)
+                    if okD and type(text) == "string" then src = text end
+                end
+            else
+                add(string.format("[%d] %s bytecode=unavailable", i, name))
+            end
+        end
+        if src then
+            add(string.format("[%d] %s decompiled=%d", i, name, #src))
+            local low = string.lower(src)
+            for _, kw in ipairs(keywords) do
+                local s = string.find(low, kw, 1, true)
+                if s then
+                    local snip = string.sub(src, math.max(1, s - 60), math.min(#src, s + #kw + 110))
+                    snip = snip:gsub("[\r\n]+", " ")
+                    add("  " .. kw .. ": " .. snip)
+                end
+            end
+        end
+    end
+
+    -- require the shape/config modules: their tables tell us attack timings/radii
+    local rs = game:GetService("ReplicatedStorage")
+    local required = 0
+    for _, d in ipairs(rs:GetDescendants()) do
+        if d:IsA("ModuleScript") then
+            local low = string.lower(d.Name)
+            if low == "skillconfig" or low == "skillshapes" or low == "bossfxlib"
+                or low == "bossconfig" or low:find("attackshape", 1, true) then
+                local okR, result = pcall(require, d)
+                required = required + 1
+                if okR then
+                    add("require " .. d:GetFullName() .. " => " .. valueToText(result, 4, { n = 0 }))
+                else
+                    add("require " .. d:GetFullName() .. " failed: " .. tostring(result))
+                end
+                if required >= 8 then break end
+            end
+        end
+    end
+
+    sendProbe("deepprobe", table.concat(lines, "\n"))
+end
+
 -- Health-drop probe: tells us when damage lands relative to the circles.
 local function watchDamage(char)
     if not char then return end
@@ -3061,6 +3175,9 @@ teamLog("boot", "WIP v" .. WIP_VERSION .. " place=" .. tostring(game.PlaceId) ..
 -- Probes: one game snapshot a few seconds after start, then damage events.
 task.delay(8, function()
     if lifecycleEnv.WipStop == stopWip then pcall(runGameProbe) end
+end)
+task.delay(14, function()
+    if lifecycleEnv.WipStop == stopWip then pcall(runDeepProbe) end
 end)
 watchDamage(LocalPlayer.Character)
 
