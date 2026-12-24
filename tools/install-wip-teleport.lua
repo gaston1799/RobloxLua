@@ -34,7 +34,7 @@ local source = [====[--[[
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.26"
+local WIP_VERSION = "0.7.27"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -86,6 +86,7 @@ local CFG = {
     cameraFarFov = 55,
     cameraCloseDistance = 5,  -- targets closer than this pull the camera back out of the body
     cameraCloseBack = 3,      -- studs the camera backs off at point-blank
+    skillTopDownHeight = 26,  -- camera height above the target for AoE skill aiming
     clickRange = 5,           -- studs; click enemies within this range
     clickInterval = 0.15,     -- seconds between clicks
     dodgeMargin = 3,          -- extra studs beyond a hazard radius/edge to keep
@@ -2959,6 +2960,33 @@ function Skill.aimAt(cam, pos)
     return true
 end
 
+-- Aim point on the target's footprint: cast straight down from above the enemy
+-- so the point is on the ground / enemy top at the enemy's X/Z.
+function Skill.groundPoint(enemyPos)
+    local origin = Vector3.new(enemyPos.X, enemyPos.Y + 6, enemyPos.Z)
+    local ok, hit = pcall(function()
+        local params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        local char = LocalPlayer.Character
+        params.FilterDescendantsInstances = char and { char } or {}
+        return Workspace:Raycast(origin, Vector3.new(0, -1, 0) * 60, params)
+    end)
+    if ok and hit then return hit.Position end
+    return enemyPos
+end
+
+-- AoE skills: tip the camera to a top-down angle over the target (above and on
+-- the player's side, ~65 deg down) before the cursor aim, so the cursor ray
+-- lands on the enemy's footprint from above instead of skimming its body.
+function Skill.topDownCam(cam, root, ground)
+    local height = CFG.skillTopDownHeight or 26
+    local flat = root and Vector3.new(root.Position.X - ground.X, 0, root.Position.Z - ground.Z) or nil
+    if not flat or flat.Magnitude < 0.5 then flat = Vector3.new(0, 0, 1) end
+    flat = flat.Unit
+    local origin = ground + Vector3.new(0, height, 0) + flat * (height * 0.45)
+    cam.CFrame = CFrame.lookAt(origin, ground)
+end
+
 function Skill.tick(root, humanoid, char, enemy, enemyPos, nearEnemies)
     if not char or not humanoid then return end
     Skill.load()
@@ -3001,8 +3029,14 @@ function Skill.tick(root, humanoid, char, enemy, enemyPos, nearEnemies)
     if now - Skill.equipAt < 0.3 then return end
     local cam = workspace.CurrentCamera
     if not cam then return end
-    if not Skill.aimAt(cam, enemyPos) then return end
     local kind = def.Kind or "Projectile"
+    local aimPos = enemyPos
+    if def.AoE == true and kind ~= "Beam" and kind ~= "Cone" then
+        -- AoE: top-down angle over the target first, then click the footprint
+        aimPos = Skill.groundPoint(enemyPos)
+        Skill.topDownCam(cam, root, aimPos)
+    end
+    if not Skill.aimAt(cam, aimPos) then return end
     local cd = tonumber(def.Cooldown) or 2
     local nextAt = now + cd + 0.2
     if kind == "Beam" or kind == "Cone" then
@@ -3012,7 +3046,7 @@ function Skill.tick(root, humanoid, char, enemy, enemyPos, nearEnemies)
     end
     Skill.nextByName[name] = nextAt
     pcall(function() tool:Activate() end)
-    teamLog("skill", string.format("cast %s %s dist=%.1f reach=%.1f", name, kind, dist, Skill.reach(def)), 2)
+    teamLog("skill", string.format("cast %s %s dist=%.1f reach=%.1f%s", name, kind, dist, Skill.reach(def), def.AoE and " topdown" or ""), 2)
 end
 
 -- ===== MAIN LOOP =====
