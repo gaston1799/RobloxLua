@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.19"
+local WIP_VERSION = "0.7.20"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -84,6 +84,7 @@ local CFG = {
     dodgeStuckStep = 12,      -- studs for the alternate escape when a dodge stalls
     dodgeStuckAltSeconds = 0.6, -- how long the alternate escape direction is kept
     dodgeStuckAngle = 50,     -- degrees rotated off the blocked dodge direction
+    dodgeStuckWindow = 0.4,   -- seconds of a dodge goal before checking progress toward it
     homingRadius = 2,         -- a circle whose centre stays this close to my root while moving is homing on me
     homingMove = 0.6,         -- studs the centre must move while on my root to count as homing
 }
@@ -3027,15 +3028,19 @@ local function step(dt)
                 pos = Vector3.new(p.X + dodgeWatch.altDir.X * CFG.dodgeStuckStep, p.Y, p.Z + dodgeWatch.altDir.Z * CFG.dodgeStuckStep),
             }
         end
+        local goalPos = currentGoal.pos
+        local dgoalNow = (goalPos - p).Magnitude
         if not dodgeWatch.since then
-            dodgeWatch.since, dodgeWatch.pos, dodgeWatch.logged = now, p, false
+            dodgeWatch.since, dodgeWatch.pos, dodgeWatch.logged, dodgeWatch.dgoal = now, p, false, dgoalNow
         else
             local elapsed = now - dodgeWatch.since
-            if elapsed >= 0.5 then
+            if elapsed >= (CFG.dodgeStuckWindow or 0.4) then
                 local moved = (p - dodgeWatch.pos).Magnitude
-                local goalPos = currentGoal.pos
-                local dgoal = (goalPos - p).Magnitude
-                if dgoal > 3 and moved < CFG.walkSpeed * elapsed * 0.4 then
+                local dgoal = dgoalNow
+                -- progress toward the goal (not raw travel): walking around in
+                -- place or flipping between two hazards shows no progress
+                local progress = (dodgeWatch.dgoal or dgoal) - dgoal
+                if dgoal > 3 and progress < CFG.walkSpeed * elapsed * 0.4 then
                     if not dodgeWatch.logged then
                         dodgeWatch.logged = true
                         local vel = root.AssemblyLinearVelocity or root.Velocity
@@ -3044,8 +3049,8 @@ local function step(dt)
                         local okState, st = pcall(function() return humanoid:GetState().Name end)
                         if okState and type(st) == "string" then state = st end
                         teamLog("dodge-stuck", string.format(
-                            "moved=%.1f in=%.2fs speed=%.0f ws=%.0f state=%s pos=(%.1f,%.1f) goal=(%.1f,%.1f) dgoal=%.1f swingAge=%.2f",
-                            moved, elapsed, speed, humanoid.WalkSpeed or 0, state, p.X, p.Z,
+                            "moved=%.1f in=%.2fs gain=%.1f speed=%.0f ws=%.0f state=%s pos=(%.1f,%.1f) goal=(%.1f,%.1f) dgoal=%.1f swingAge=%.2f",
+                            moved, elapsed, progress, speed, humanoid.WalkSpeed or 0, state, p.X, p.Z,
                             goalPos.X, goalPos.Z, dgoal, now - (Combat.last or 0)), 1)
                     end
                     local dir = goalPos - p
@@ -3063,10 +3068,10 @@ local function step(dt)
                             pos = Vector3.new(p.X + dodgeWatch.altDir.X * CFG.dodgeStuckStep, p.Y, p.Z + dodgeWatch.altDir.Z * CFG.dodgeStuckStep),
                         }
                     end
-                elseif moved >= CFG.walkSpeed * elapsed * 0.4 then
+                elseif progress >= CFG.walkSpeed * elapsed * 0.4 then
                     dodgeWatch.logged = false
                 end
-                dodgeWatch.since, dodgeWatch.pos = now, p
+                dodgeWatch.since, dodgeWatch.pos, dodgeWatch.dgoal = now, p, dgoal
             end
         end
     else
