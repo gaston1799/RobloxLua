@@ -34,7 +34,7 @@ local source = [====[--[[
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.10"
+local WIP_VERSION = "0.7.11"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -2875,6 +2875,179 @@ local function queueWipTeleport()
     end
 end
 
+-- ===== GAME PROBES (post results to the coordinator /logs) =====
+-- Remove or quiet these once we have learned what we need.
+local PROBE_CHUNK = 3500
+
+local function sendProbe(tag, text)
+    if type(text) ~= "string" or text == "" then return end
+    local i = 1
+    while i <= #text do
+        teamLog(tag, string.sub(text, i, i + PROBE_CHUNK - 1))
+        i = i + PROBE_CHUNK
+    end
+end
+
+local function collectGameScripts()
+    local roots = {}
+    local okRs, rs = pcall(function() return game:GetService("ReplicatedStorage") end)
+    if okRs and rs then roots[#roots + 1] = rs end
+    local okRf, rf = pcall(function() return game:GetService("ReplicatedFirst") end)
+    if okRf and rf then roots[#roots + 1] = rf end
+    -- client-side scripts live in PlayerScripts / PlayerGui on the client
+    local ps = LocalPlayer and LocalPlayer:FindFirstChild("PlayerScripts")
+    if ps then roots[#roots + 1] = ps end
+    local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+    if pg then roots[#roots + 1] = pg end
+    roots[#roots + 1] = Workspace
+    local list = {}
+    for _, root in ipairs(roots) do
+        local ok, descendants = pcall(function() return root:GetDescendants() end)
+        if ok then
+            for _, d in ipairs(descendants) do
+                if d:IsA("LuaSourceContainer") then list[#list + 1] = d end
+            end
+        end
+    end
+    return list
+end
+
+local function runGameProbe()
+    local lines = {}
+    local function add(s) lines[#lines + 1] = s end
+
+    add("== game probe v" .. WIP_VERSION .. " place=" .. tostring(game.PlaceId) .. " job=" .. tostring(game.JobId))
+
+    -- workspace attributes (DungeonActive, WaveActive, DungeonCentre, ...)
+    local okA, attrs = pcall(function() return Workspace:GetAttributes() end)
+    if okA and type(attrs) == "table" then
+        local parts = {}
+        for k, v in pairs(attrs) do parts[#parts + 1] = tostring(k) .. "=" .. tostring(v) end
+        table.sort(parts)
+        add("Workspace attrs: " .. table.concat(parts, ", "))
+    end
+
+    -- remotes in ReplicatedStorage (attack remotes hint)
+    local okR, rs = pcall(function() return game:GetService("ReplicatedStorage") end)
+    if okR and rs then
+        local remotes = {}
+        local okD, desc = pcall(function() return rs:GetDescendants() end)
+        if okD then
+            for _, d in ipairs(desc) do
+                if d:IsA("RemoteEvent") or d:IsA("RemoteFunction") or d:IsA("UnreliableRemoteEvent") then
+                    remotes[#remotes + 1] = d.ClassName .. ":" .. d.Name
+                    if #remotes >= 60 then break end
+                end
+            end
+        end
+        add("remotes (" .. #remotes .. "): " .. table.concat(remotes, ", "))
+    end
+
+    -- HUD text with wave / map / dungeon hints
+    local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+    if pg then
+        local texts = {}
+        for _, d in ipairs(pg:GetDescendants()) do
+            if d:IsA("TextLabel") or d:IsA("TextButton") then
+                local okT, t = pcall(function() return d.Text end)
+                if okT and type(t) == "string" and #t > 0 and #t <= 80 then
+                    local low = string.lower(t)
+                    if low:find("wave") or low:find("dungeon") or low:find("boss") or low:find("stage") or low:find("room") or low:find("enem") then
+                        texts[#texts + 1] = t
+                        if #texts >= 20 then break end
+                    end
+                end
+            end
+        end
+        add("HUD: " .. table.concat(texts, " | "))
+    end
+
+    -- scripts: names, classes, source availability, keyword snippets
+    local scripts = collectGameScripts()
+    add("scripts found: " .. #scripts)
+    local keywords = { "bossfx", "attack", "damage", "telegraph", "cooldown", "dungeon", "wave", "proximityprompt", "hitbox", "radius", "takedamage" }
+    local seenHits = {}
+    local hits = {}
+    local readable = 0
+    for i, inst in ipairs(scripts) do
+        if i <= 120 then
+            local okN, name = pcall(function() return inst:GetFullName() end)
+            name = okN and name or tostring(inst.Name)
+            local okS, src = pcall(function() return inst.Source end)
+            if okS and type(src) == "string" and #src > 0 then
+                readable = readable + 1
+                add(string.format("script[%d] %s (%s) src=%d", i, name, inst.ClassName, #src))
+                local low = string.lower(src)
+                for _, kw in ipairs(keywords) do
+                    local init = 1
+                    local count = 0
+                    while count < 2 do
+                        local s = string.find(low, kw, init, true)
+                        if not s then break end
+                        local snip = string.sub(src, math.max(1, s - 80), math.min(#src, s + #kw + 120))
+                        snip = snip:gsub("[\r\n]+", " ")
+                        if not seenHits[snip] then
+                            seenHits[snip] = true
+                            hits[#hits + 1] = name .. " [" .. kw .. "] " .. snip
+                        end
+                        init = s + #kw
+                        count = count + 1
+                    end
+                end
+                -- show short sources in full
+                if #src <= 900 then
+                    hits[#hits + 1] = name .. " FULL: " .. (src:gsub("[\r\n]+", " "))
+                end
+            else
+                add(string.format("script[%d] %s (%s) source=unreadable", i, name, inst.ClassName))
+            end
+        end
+    end
+    add("readable sources: " .. readable .. "/" .. math.min(#scripts, 120))
+    for i = 1, math.min(#hits, 50) do
+        add("hit: " .. hits[i])
+    end
+
+    sendProbe("gameprobe", table.concat(lines, "\n"))
+end
+
+-- Health-drop probe: tells us when damage lands relative to the circles.
+local function watchDamage(char)
+    if not char then return end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if not hum then return end
+    local last = hum.Health
+    track(hum.HealthChanged:Connect(function(hp)
+        if hp < last then
+            local dmg = last - hp
+            local root = char:FindFirstChild("HumanoidRootPart")
+            local px, pz = 0, 0
+            if root then px, pz = root.Position.X, root.Position.Z end
+            local bestDesc = nil
+            local bestDist = math.huge
+            for _, info in pairs(circleActive) do
+                local dx, dz = px - info.pos.X, pz - info.pos.Z
+                local d = math.sqrt(dx * dx + dz * dz)
+                if d < bestDist then
+                    bestDist = d
+                    bestDesc = string.format("active r=%.1f d=%.1f", info.maxRadius or info.radius, d)
+                end
+            end
+            for _, g in ipairs(circleGhosts) do
+                local dx, dz = px - g.pos.X, pz - g.pos.Z
+                local d = math.sqrt(dx * dx + dz * dz)
+                if d < bestDist then
+                    bestDist = d
+                    bestDesc = string.format("ghost r=%.1f d=%.1f", g.radius, d)
+                end
+            end
+            teamLog("damage", string.format("dmg=%.0f hp=%.0f pos=(%.1f,%.1f) near=%s phase=%s",
+                dmg, hp, px, pz, bestDesc or "none", tostring(coordination.phase)))
+        end
+        last = hp
+    end))
+end
+
 -- Boot and register the next teleport after the game has loaded.
 if game:IsLoaded() then
     start()
@@ -2886,10 +3059,17 @@ queueWipTeleport()
 startCoordination()
 teamLog("boot", "WIP v" .. WIP_VERSION .. " place=" .. tostring(game.PlaceId) .. " job=" .. tostring(game.JobId))
 
+-- Probes: one game snapshot a few seconds after start, then damage events.
+task.delay(8, function()
+    if lifecycleEnv.WipStop == stopWip then pcall(runGameProbe) end
+end)
+watchDamage(LocalPlayer.Character)
+
 -- Re-attach character-dependent visuals after a respawn (soft teleport).
 track(LocalPlayer.CharacterAdded:Connect(function()
     currentMapLabelChar = nil
     watchWalkSpeed(LocalPlayer.Character)
+    task.delay(0.5, function() if lifecycleEnv.WipStop == stopWip then watchDamage(LocalPlayer.Character) end end)
 end))
 startUpdater()
 ]====]
