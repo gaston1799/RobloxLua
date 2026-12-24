@@ -1,39 +1,39 @@
 --[[
-    wip.lua — Toy Dinos helper (WORK IN PROGRESS)
+    wip.lua â€” Toy Dinos helper (WORK IN PROGRESS)
 
     Visual-first: draws in-world indicators instead of console logs.
     Autonomous: walks the humanoid toward the current goal (pickup/heal/chase).
 
     FEATURE LOG:
-      [x] Enemy ESP          — green highlight + HP label above alive dinos
-      [x] Pickup labels      — name labels above workspace.DungeonPickups children
-      [x] Attack-zone danger — arrow turns red when inside a BossFX zone
-      [x] Escape arrow       — 3D arrow at torso height pointing at the goal
-      [x] Autowalk           — Humanoid:MoveTo the goal
-        - pickup_weapon              — always seek (touch = auto powerup)
-        - pickup_potion               — seek only when HP < potionHpPct
-        - enemy                       — walk in arrow dir (toward + dodge)
-      [x] Map detection      — current map via DungeonCentre vs map centers
-      [x] Proximity activate — walk to + activate ProximityPrompt objectives
-      [x] Team sharding      — split targets between teammates (2+ bots)
-      [x] Sticky targets     — keep the current enemy/objective until it is gone
-      [x] Team config UI     — click players to assign bot indices
-      [x] Weapon buff skip   — don't re-grab weapons during the 22s buff
-      [x] Master toggle      — [K] pause/resume the whole bot
-      [x] Follow idle        — [L] follow nearest human when nothing to do
-      [x] Anti-stuck         — jump + sidestep/backstep when stuck
-      [x] Auto-attack        — spam Q when my enemy is in melee range
-      [x] Aim camera         — smooth-face prox prompts / enemies
-      [x] Mouse click        — [J] click enemies in range (toggle)
-      [x] Prox prerequisite  — skip a prompt that won't clear, try another
-      [ ] Auto dungeon       — TODO: auto start/enter dungeons
-      [ ] Pickup labeling    — map pickup names -> meaning (you label them)
-      [x] Anti-idle          — keeps Roblox from kicking after 20m without input
+      [x] Enemy ESP          â€” green highlight + HP label above alive dinos
+      [x] Pickup labels      â€” name labels above workspace.DungeonPickups children
+      [x] Attack-zone danger â€” arrow turns red when inside a BossFX zone
+      [x] Escape arrow       â€” 3D arrow at torso height pointing at the goal
+      [x] Autowalk           â€” Humanoid:MoveTo the goal
+        - pickup_weapon              â€” always seek (touch = auto powerup)
+        - pickup_potion               â€” seek only when HP < potionHpPct
+        - enemy                       â€” walk in arrow dir (toward + dodge)
+      [x] Map detection      â€” current map via DungeonCentre vs map centers
+      [x] Proximity activate â€” walk to + activate ProximityPrompt objectives
+      [x] Team sharding      â€” split targets between teammates (2+ bots)
+      [x] Sticky targets     â€” keep the current enemy/objective until it is gone
+      [x] Team config UI     â€” click players to assign bot indices
+      [x] Weapon buff skip   â€” don't re-grab weapons during the 22s buff
+      [x] Master toggle      â€” [K] pause/resume the whole bot
+      [x] Follow idle        â€” [L] follow nearest human when nothing to do
+      [x] Anti-stuck         â€” jump + sidestep/backstep when stuck
+      [x] Auto-attack        â€” spam Q when my enemy is in melee range
+      [x] Aim camera         â€” smooth-face prox prompts / enemies
+      [x] Mouse click        â€” [J] click enemies in range (toggle)
+      [x] Prox prerequisite  â€” skip a prompt that won't clear, try another
+      [ ] Auto dungeon       â€” TODO: auto start/enter dungeons
+      [ ] Pickup labeling    â€” map pickup names -> meaning (you label them)
+      [x] Anti-idle          â€” keeps Roblox from kicking after 20m without input
 ]]
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.4"
+local WIP_VERSION = "0.7.5"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -1238,40 +1238,105 @@ end
 -- Circle telegraph parts in BossFXLocal: while visible they're a warning, and
 -- when they disappear the attack lands. Stay out of their area for
 -- dodgeGhostSeconds after they vanish.
+-- Tracked with instance events (DescendantAdded/Removed + Transparency/Position/
+-- Size/Shape changes) instead of rescanning the folder every 0.1 s.
 
-local circleActive = {}   -- part -> { pos, radius }
-local circleGhosts = {}   -- list of { pos, radius, goneAt }
-local nextCircleScan = 0
+local circleActive = {}    -- part -> { pos, radius }
+local circleGhosts = {}    -- list of { pos, radius, goneAt }
+local circlePartConns = {} -- part -> list of connections
+local circleFolder = nil
+local circleFolderConns = {}
 
 local function isCirclePart(part)
     if not part:IsA("Part") then return false end
     return part.Shape == Enum.PartType.Cylinder or part.Shape == Enum.PartType.Ball
 end
 
-local function refreshCircleZones()
-    local now = os.clock()
-    if now < nextCircleScan then return end
-    nextCircleScan = now + 0.1
-    local bossFX = Workspace:FindFirstChild("BossFXLocal")
-    local seen = {}
-    if bossFX then
-        for _, part in ipairs(bossFX:GetDescendants()) do
-            if isCirclePart(part) and part.Transparency < 0.99 then
-                seen[part] = true
-                circleActive[part] = { pos = part.Position, radius = part.Size.X / 2 }
-            end
+local function circleRadius(part)
+    return part.Size.X / 2
+end
+
+local function untrackCirclePart(part, becomesGhost)
+    local info = circleActive[part]
+    if info then
+        if becomesGhost then
+            circleGhosts[#circleGhosts + 1] = { pos = info.pos, radius = info.radius, goneAt = os.clock() }
         end
+        circleActive[part] = nil
     end
-    for part, info in pairs(circleActive) do
-        if not seen[part] then
-            circleGhosts[#circleGhosts + 1] = { pos = info.pos, radius = info.radius, goneAt = now }
-            circleActive[part] = nil
-        end
+    local conns = circlePartConns[part]
+    if conns then
+        for _, c in ipairs(conns) do c:Disconnect() end
+        circlePartConns[part] = nil
     end
 end
 
+local function updateCirclePart(part)
+    if not isCirclePart(part) then
+        untrackCirclePart(part, true)
+        return
+    end
+    local visible = part.Transparency < 0.99
+    local info = circleActive[part]
+    if visible then
+        if info then
+            info.pos = part.Position
+            info.radius = circleRadius(part)
+        else
+            circleActive[part] = { pos = part.Position, radius = circleRadius(part) }
+        end
+    elseif info then
+        -- Hidden again: the telegraph ended and the attack lands. Keep the area
+        -- dangerous as a ghost for dodgeGhostSeconds.
+        untrackCirclePart(part, true)
+    end
+end
+
+local function trackCirclePart(part)
+    updateCirclePart(part)
+    if circlePartConns[part] or not part:IsA("Part") then return end
+    local conns = {}
+    conns[#conns + 1] = track(part:GetPropertyChangedSignal("Transparency"):Connect(function() updateCirclePart(part) end))
+    conns[#conns + 1] = track(part:GetPropertyChangedSignal("Position"):Connect(function()
+        local info = circleActive[part]
+        if info then info.pos = part.Position end
+    end))
+    conns[#conns + 1] = track(part:GetPropertyChangedSignal("Size"):Connect(function()
+        local info = circleActive[part]
+        if info then info.radius = circleRadius(part) end
+    end))
+    conns[#conns + 1] = track(part:GetPropertyChangedSignal("Shape"):Connect(function() updateCirclePart(part) end))
+    conns[#conns + 1] = track(part.Destroying:Connect(function() untrackCirclePart(part, true) end))
+    circlePartConns[part] = conns
+end
+
+local function bindCircleFolder(folder)
+    if circleFolder == folder then return end
+    for part in pairs(circlePartConns) do untrackCirclePart(part, true) end
+    for _, c in ipairs(circleFolderConns) do c:Disconnect() end
+    circleFolderConns = {}
+    circleFolder = folder
+    if not folder then return end
+    for _, d in ipairs(folder:GetDescendants()) do
+        if d:IsA("Part") then trackCirclePart(d) end
+    end
+    circleFolderConns[#circleFolderConns + 1] = track(folder.DescendantAdded:Connect(function(inst)
+        if inst:IsA("Part") then trackCirclePart(inst) end
+    end))
+    circleFolderConns[#circleFolderConns + 1] = track(folder.DescendantRemoving:Connect(function(inst)
+        if circleActive[inst] or circlePartConns[inst] then untrackCirclePart(inst, true) end
+    end))
+    circleFolderConns[#circleFolderConns + 1] = track(folder.Destroying:Connect(function()
+        if circleFolder == folder then bindCircleFolder(nil) end
+    end))
+end
+
+bindCircleFolder(Workspace:FindFirstChild("BossFXLocal"))
+track(Workspace.ChildAdded:Connect(function(inst)
+    if inst.Name == "BossFXLocal" then bindCircleFolder(inst) end
+end))
+
 local function getDodgeGoal(pos)
-    refreshCircleZones()
     -- prune expired ghosts
     local now = os.clock()
     local kept = {}
