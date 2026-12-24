@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.15"
+local WIP_VERSION = "0.7.16"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -965,7 +965,7 @@ local function buildTeamUI()
     gui.Parent = CoreGui
 
     local frame = Instance.new("Frame")
-    frame.Size = UDim2.new(0, 310, 0, 470)
+    frame.Size = UDim2.new(0, 310, 0, 560)
     frame.Position = UDim2.new(0, 8, 0.5, -150)
     frame.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
     frame.BackgroundTransparency = 0.15
@@ -1099,7 +1099,7 @@ local function buildTeamUI()
     action(397, "Show shared private servers", function() task.spawn(showPrivateServers) end)
     joinRosterButton = action(429, "Add this account [N]", requestRosterJoin)
     local info = Instance.new("TextLabel")
-    info.Size = UDim2.new(1, -10, 0, 80)
+    info.Size = UDim2.new(1, -10, 0, 155)
     info.Position = UDim2.new(0, 5, 0, 328)
     info.BackgroundTransparency = 1
     info.TextColor3 = Color3.new(1, 1, 1)
@@ -3204,7 +3204,9 @@ local function startUpdater()
                 local sha, shaErr = fetchLatestSha()
                 if not updaterActive then return end
                 if not sha then
-                    coordination.updaterStatus = "check failed: " .. tostring(shaErr)
+                    local text = "check failed: " .. tostring(shaErr)
+                    coordination.updaterStatus = text
+                    teamLog("update-error", text, 60)
                 elseif sha == lastCheckedSha or sha == lifecycleEnv.WipRejectedRevision then
                     coordination.updaterStatus = sha == lifecycleEnv.WipRejectedRevision and "update failed; awaiting a new revision" or "up to date"
                     if sha ~= lifecycleEnv.WipRejectedRevision then
@@ -3216,6 +3218,7 @@ local function startUpdater()
                     end
                 elseif type(readfile) ~= "function" or type(writefile) ~= "function" then
                     coordination.updaterStatus = "readfile/writefile unavailable"
+                    teamLog("update-error", "readfile/writefile unavailable", 60)
                 else
                     local source, sourceErr = fetchUpdate("https://raw.githubusercontent.com/gaston1799/RobloxLua/" .. sha .. "/wip.lua")
                     if not updaterActive then return end
@@ -3223,9 +3226,14 @@ local function startUpdater()
                     local chunk, reason = selectUpdate(source, readOk and previous or nil)
                     local srcVersion = sourceVersionNumber(source)
                     if not source then
-                        coordination.updaterStatus = "download failed: " .. tostring(sourceErr)
+                        local text = "download failed: " .. tostring(sourceErr)
+                        coordination.updaterStatus = text
+                        teamLog("update-error", text, 60)
                     elseif not chunk then
                         coordination.updaterStatus = reason == "unchanged" and "up to date" or tostring(reason)
+                        if reason ~= "unchanged" then
+                            teamLog("update-error", "select: " .. tostring(reason), 60)
+                        end
                         if reason == "unchanged" then
                             lastCheckedSha = sha
                             if not coordination.revision then
@@ -3241,6 +3249,7 @@ local function startUpdater()
                         local oldOk, oldChunk = pcall(loadstring, previous)
                         if not oldOk or type(oldChunk) ~= "function" then
                             coordination.updaterStatus = "installed copy cannot be restored"
+                            teamLog("update-error", "installed copy cannot be restored", 60)
                         else
                             local saved, saveErr = pcall(writefile, "robloxlua-wip-teleport.lua", source)
                             if not saved or not updaterActive or not autoUpdateEnabled then
