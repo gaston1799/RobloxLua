@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.31"
+local WIP_VERSION = "0.7.32"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -2903,7 +2903,7 @@ end
 -- pick the best usable skill Tool for the current target: highest DPS, unless
 -- several enemies are close, where the biggest AoE footprint wins; skills on
 -- cooldown (per-name clock in nextByName) or out of reach are skipped
-function Skill.pick(char, dist, aoeWanted, now)
+function Skill.pick(char, dist, aoeWanted, now, moving)
     local list = {}
     local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
     for _, container in ipairs({ char, backpack }) do
@@ -2912,7 +2912,9 @@ function Skill.pick(char, dist, aoeWanted, now)
                 if child:IsA("Tool") and child:GetAttribute("SkillTool") == true then
                     local name = child:GetAttribute("SkillName")
                     local def = name and Skill.skills and Skill.skills[name]
-                    if def and now >= (Skill.nextByName[name] or 0) and dist <= Skill.reach(def) then
+                    -- Beam channels lock movement: never pick one while moving/dodging
+                    local blocked = moving and def ~= nil and def.Kind == "Beam"
+                    if def and not blocked and now >= (Skill.nextByName[name] or 0) and dist <= Skill.reach(def) then
                         list[#list + 1] = { tool = child, name = name, def = def }
                     end
                 end
@@ -3083,14 +3085,15 @@ function Skill.ensurePet(aoeWanted)
     Skill.petAt = 0
 end
 
-function Skill.tick(root, humanoid, char, enemy, enemyPos, nearEnemies)
+function Skill.tick(root, humanoid, char, enemy, enemyPos, nearEnemies, dodging)
     if not char or not humanoid then return end
     Skill.load()
     local now = os.clock()
     local aoeWanted = (nearEnemies or 0) >= 2
     -- auto equip the best pet (its SkillKey is the skill the toolbar Tool casts)
     Skill.ensurePet(aoeWanted)
-    -- an active channel (Beam/Cone) keeps the cursor on the enemy until it ends
+    -- an active channel (Beam/Cone) keeps the cursor on the enemy until it ends;
+    -- a Beam locks movement, so it is released as soon as a dodge needs to move
     if Skill.channel then
         local def = Skill.def
         local kind = def and def.Kind or ""
@@ -3099,7 +3102,9 @@ function Skill.tick(root, humanoid, char, enemy, enemyPos, nearEnemies)
             local dx, dz = enemyPos.X - root.Position.X, enemyPos.Z - root.Position.Z
             inRange = math.sqrt(dx * dx + dz * dz) <= Skill.reach(def)
         end
-        if (kind == "Beam" or kind == "Cone") and inRange and now < Skill.channelUntil and enemyPos then
+        local keep = (kind == "Beam" or kind == "Cone") and inRange and now < Skill.channelUntil and enemyPos ~= nil
+            and (kind ~= "Beam" or not dodging)
+        if keep then
             local cam = workspace.CurrentCamera
             if cam then Skill.aimAt(cam, enemyPos) end
             return
@@ -3110,7 +3115,7 @@ function Skill.tick(root, humanoid, char, enemy, enemyPos, nearEnemies)
     if not enemy or not enemyPos or not root then return end
     local dx, dz = enemyPos.X - root.Position.X, enemyPos.Z - root.Position.Z
     local dist = math.sqrt(dx * dx + dz * dz)
-    local picked = Skill.pick(char, dist, aoeWanted, now)
+    local picked = Skill.pick(char, dist, aoeWanted, now, dodging)
     if not picked then return end
     local tool, name, def = picked.tool, picked.name, picked.def
     if tool ~= Skill.tool or name ~= Skill.name then
@@ -3145,7 +3150,7 @@ function Skill.tick(root, humanoid, char, enemy, enemyPos, nearEnemies)
     end
     Skill.nextByName[name] = nextAt
     pcall(function() tool:Activate() end)
-    teamLog("skill", string.format("cast %s %s dist=%.1f reach=%.1f%s", name, kind, dist, Skill.reach(def), def.AoE and " topdown" or ""), 2)
+    teamLog("skill", string.format("cast %s %s dist=%.1f reach=%.1f%s%s", name, kind, dist, Skill.reach(def), def.AoE and " topdown" or "", dodging and " while-dodge" or ""), 2)
 end
 
 -- ===== MAIN LOOP =====
@@ -3554,8 +3559,10 @@ local function step(dt)
 
     -- skill cast (replaces the old mouse-click-on-enemy): [J] toggles; the best
     -- skill Tool in the toolbar (DPS, or AoE when enemies are grouped) is
-    -- equipped and activated with the cursor on the assigned enemy
-    if aimClickEnabled and not (currentGoal and currentGoal.kind == "dodge") then
+    -- equipped and activated with the cursor on the assigned enemy. Movement is
+    -- independent of casting: while dodging only skills usable while moving are
+    -- allowed (instant casts, and Cone keeps walking; Beam locks movement).
+    if aimClickEnabled then
         local nearEnemies = 0
         if root and enemy then
             for _, e in ipairs(scanEnemies()) do
@@ -3567,7 +3574,8 @@ local function step(dt)
                 end
             end
         end
-        Skill.tick(root, humanoid, char, enemy, enemyPos, nearEnemies)
+        local dodging = currentGoal ~= nil and currentGoal.kind == "dodge"
+        Skill.tick(root, humanoid, char, enemy, enemyPos, nearEnemies, dodging)
     end
 
     -- arrow
