@@ -34,7 +34,7 @@ local source = [====[--[[
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.13"
+local WIP_VERSION = "0.7.14"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -3077,6 +3077,7 @@ local function runDeepProbe()
 
     local getBytecode = env.getscriptbytecode or getscriptbytecode
     local decompileFn = env.decompile or decompile
+    local dumpFn = env.dumpstring or dumpstring
 
     local scripts = collectGameScripts()
     local interesting = {}
@@ -3104,7 +3105,36 @@ local function runDeepProbe()
                 add(string.format("[%d] %s bytecode=%d", i, name, #bytes))
                 if type(decompileFn) == "function" then
                     local okD, text = pcall(decompileFn, bytes)
-                    if okD and type(text) == "string" then src = text end
+                    if okD and type(text) == "string" and #text > 0 then
+                        src = text
+                    else
+                        local okD2, text2 = pcall(decompileFn, inst)
+                        if okD2 and type(text2) == "string" and #text2 > 0 then
+                            src = text2
+                        else
+                            add("  decompile failed: bytes->" .. tostring(okD and text or text) .. " inst->" .. tostring(okD2 and text2 or text2))
+                        end
+                    end
+                end
+                -- dumpstring on the key modules only
+                if type(dumpFn) == "function" and (#interesting > 0) then
+                    local lname = string.lower(name)
+                    if lname:find("localattackhandler", 1, true) or lname:find("tweenindicator", 1, true)
+                        or lname:find("bossfxlib", 1, true) or lname:find("skillshapes", 1, true)
+                        or lname:find("skillconfig", 1, true) or lname:find("bossclient", 1, true) then
+                        local okS, strs = pcall(dumpFn, bytes)
+                        if okS and type(strs) == "table" then
+                            local parts = {}
+                            for j = 1, math.min(#strs, 40) do
+                                local s = tostring(strs[j])
+                                if #s > 60 then s = s:sub(1, 60) .. "..." end
+                                parts[#parts + 1] = s
+                            end
+                            add("  dumpstring(" .. #strs .. "): " .. table.concat(parts, " | "))
+                        elseif okS and type(strs) == "string" then
+                            add("  dumpstring: " .. strs:sub(1, 300))
+                        end
+                    end
                 end
             else
                 add(string.format("[%d] %s bytecode=unavailable", i, name))
