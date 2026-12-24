@@ -34,7 +34,7 @@ local source = [====[--[[
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.20"
+local WIP_VERSION = "0.7.21"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -1590,6 +1590,7 @@ local function getDodgeGoal(pos)
         teamLog("dodge", string.format("pos=(%.1f,%.1f) lane exit=(%.2f,%.2f) depth=%.1f age=%.2f", pos.X, pos.Z, dir.X, dir.Z, best.depth, now - (best.born or now)), 1)
         return {
             kind = "dodge",
+            fixed = true,
             pos = Vector3.new(pos.X + dir.X * step, pos.Y, pos.Z + dir.Z * step),
         }
     end
@@ -1600,6 +1601,7 @@ local function getDodgeGoal(pos)
     teamLog("dodge", string.format("pos=(%.1f,%.1f) center=(%.1f,%.1f) safeR=%.1f age=%.2f", pos.X, pos.Z, best.center.X, best.center.Z, best.safeR, now - (best.born or now)), 1)
     return {
         kind = "dodge",
+        fixed = true,
         pos = Vector3.new(best.center.X + away.X * best.safeR, pos.Y, best.center.Z + away.Z * best.safeR),
     }
 end
@@ -3019,13 +3021,16 @@ local function step(dt)
     -- alternate escape rotated off the blocked direction plus a jump, so a
     -- blocked or oscillating dodge still resolves. The alternate direction is
     -- kept for dodgeStuckAltSeconds and flips side on every attempt.
+    -- (getDodgeGoal goals carry fixed = true; orbit goals move with the bot every
+    -- frame so their distance to goal never shrinks and must not be probed here)
     local dodgeWatch = Dodge.watch
-    if root and humanoid and currentGoal and currentGoal.kind == "dodge" and currentGoal.pos then
+    if root and humanoid and currentGoal and currentGoal.kind == "dodge" and currentGoal.fixed and currentGoal.pos then
         local now = os.clock()
         local p = root.Position
         if dodgeWatch.altUntil and now < dodgeWatch.altUntil and dodgeWatch.altDir then
             currentGoal = {
                 kind = "dodge",
+                fixed = true,
                 pos = Vector3.new(p.X + dodgeWatch.altDir.X * CFG.dodgeStuckStep, p.Y, p.Z + dodgeWatch.altDir.Z * CFG.dodgeStuckStep),
             }
         end
@@ -3066,6 +3071,7 @@ local function step(dt)
                         pcall(function() humanoid.Jump = true end)
                         currentGoal = {
                             kind = "dodge",
+                            fixed = true,
                             pos = Vector3.new(p.X + dodgeWatch.altDir.X * CFG.dodgeStuckStep, p.Y, p.Z + dodgeWatch.altDir.Z * CFG.dodgeStuckStep),
                         }
                     end
