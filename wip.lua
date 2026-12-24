@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.18"
+local WIP_VERSION = "0.7.19"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -81,6 +81,9 @@ local CFG = {
     clickInterval = 0.15,     -- seconds between clicks
     dodgeMargin = 3,          -- extra studs beyond a hazard radius/edge to keep
     dodgeCooldownSeconds = 0.7, -- BossClient destroys the telegraph at the exact hit time (task.delay(dur)); keep only a short latency ghost
+    dodgeStuckStep = 12,      -- studs for the alternate escape when a dodge stalls
+    dodgeStuckAltSeconds = 0.6, -- how long the alternate escape direction is kept
+    dodgeStuckAngle = 50,     -- degrees rotated off the blocked dodge direction
     homingRadius = 2,         -- a circle whose centre stays this close to my root while moving is homing on me
     homingMove = 0.6,         -- studs the centre must move while on my root to count as homing
 }
@@ -3009,34 +3012,67 @@ local function step(dt)
     coordination.phase = currentGoal and currentGoal.kind or (followEnabled and "idle: no target" or "idle: follow off")
 
     -- Dodge responsiveness probe: if a dodge goal is active but the character
-    -- moves far less than walkSpeed allows in 0.5 s, log why (walk speed,
-    -- velocity, humanoid state, current attack age) so slow escapes show up in
-    -- /logs instead of only as unexplained hits.
+    -- moves far less than walkSpeed allows in 0.5 s (stall or oscillation),
+    -- log why (walk speed, velocity, humanoid state, attack age) and try an
+    -- alternate escape rotated off the blocked direction plus a jump, so a
+    -- blocked or oscillating dodge still resolves. The alternate direction is
+    -- kept for dodgeStuckAltSeconds and flips side on every attempt.
     local dodgeWatch = Dodge.watch
     if root and humanoid and currentGoal and currentGoal.kind == "dodge" and currentGoal.pos then
         local now = os.clock()
+        local p = root.Position
+        if dodgeWatch.altUntil and now < dodgeWatch.altUntil and dodgeWatch.altDir then
+            currentGoal = {
+                kind = "dodge",
+                pos = Vector3.new(p.X + dodgeWatch.altDir.X * CFG.dodgeStuckStep, p.Y, p.Z + dodgeWatch.altDir.Z * CFG.dodgeStuckStep),
+            }
+        end
         if not dodgeWatch.since then
-            dodgeWatch.since, dodgeWatch.pos, dodgeWatch.logged = now, root.Position, false
-        elseif not dodgeWatch.logged and now - dodgeWatch.since >= 0.5 then
-            dodgeWatch.logged = true
-            local p = root.Position
-            local moved = (p - dodgeWatch.pos).Magnitude
+            dodgeWatch.since, dodgeWatch.pos, dodgeWatch.logged = now, p, false
+        else
             local elapsed = now - dodgeWatch.since
-            if moved < CFG.walkSpeed * elapsed * 0.5 then
+            if elapsed >= 0.5 then
+                local moved = (p - dodgeWatch.pos).Magnitude
                 local goalPos = currentGoal.pos
-                local vel = root.AssemblyLinearVelocity or root.Velocity
-                local speed = vel and math.sqrt(vel.X * vel.X + vel.Z * vel.Z) or 0
-                local state = "?"
-                local okState, st = pcall(function() return humanoid:GetState().Name end)
-                if okState and type(st) == "string" then state = st end
-                teamLog("dodge-stuck", string.format(
-                    "moved=%.1f in=%.2fs speed=%.0f ws=%.0f state=%s pos=(%.1f,%.1f) goal=(%.1f,%.1f) dgoal=%.1f swingAge=%.2f",
-                    moved, elapsed, speed, humanoid.WalkSpeed or 0, state, p.X, p.Z,
-                    goalPos.X, goalPos.Z, (goalPos - p).Magnitude, os.clock() - (Combat.last or 0)), 1)
+                local dgoal = (goalPos - p).Magnitude
+                if dgoal > 3 and moved < CFG.walkSpeed * elapsed * 0.4 then
+                    if not dodgeWatch.logged then
+                        dodgeWatch.logged = true
+                        local vel = root.AssemblyLinearVelocity or root.Velocity
+                        local speed = vel and math.sqrt(vel.X * vel.X + vel.Z * vel.Z) or 0
+                        local state = "?"
+                        local okState, st = pcall(function() return humanoid:GetState().Name end)
+                        if okState and type(st) == "string" then state = st end
+                        teamLog("dodge-stuck", string.format(
+                            "moved=%.1f in=%.2fs speed=%.0f ws=%.0f state=%s pos=(%.1f,%.1f) goal=(%.1f,%.1f) dgoal=%.1f swingAge=%.2f",
+                            moved, elapsed, speed, humanoid.WalkSpeed or 0, state, p.X, p.Z,
+                            goalPos.X, goalPos.Z, dgoal, now - (Combat.last or 0)), 1)
+                    end
+                    local dir = goalPos - p
+                    dir = Vector3.new(dir.X, 0, dir.Z)
+                    if dir.Magnitude > 0.01 then
+                        dir = dir.Unit
+                        dodgeWatch.flip = -(dodgeWatch.flip or 1)
+                        local ang = dodgeWatch.flip * math.rad(CFG.dodgeStuckAngle or 50)
+                        local cosA, sinA = math.cos(ang), math.sin(ang)
+                        dodgeWatch.altDir = Vector3.new(dir.X * cosA - dir.Z * sinA, 0, dir.X * sinA + dir.Z * cosA)
+                        dodgeWatch.altUntil = now + (CFG.dodgeStuckAltSeconds or 0.6)
+                        pcall(function() humanoid.Jump = true end)
+                        currentGoal = {
+                            kind = "dodge",
+                            pos = Vector3.new(p.X + dodgeWatch.altDir.X * CFG.dodgeStuckStep, p.Y, p.Z + dodgeWatch.altDir.Z * CFG.dodgeStuckStep),
+                        }
+                    end
+                elseif moved >= CFG.walkSpeed * elapsed * 0.4 then
+                    dodgeWatch.logged = false
+                end
+                dodgeWatch.since, dodgeWatch.pos = now, p
             end
         end
     else
         dodgeWatch.since = nil
+        dodgeWatch.altUntil = nil
+        dodgeWatch.altDir = nil
     end
 
     -- keep the weapon touch watcher armed only while chasing a weapon
