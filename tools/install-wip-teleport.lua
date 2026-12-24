@@ -34,7 +34,7 @@ local source = [====[--[[
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.5"
+local WIP_VERSION = "0.7.6"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -1253,15 +1253,23 @@ local function isCirclePart(part)
     return part.Shape == Enum.PartType.Cylinder or part.Shape == Enum.PartType.Ball
 end
 
+-- Telegraph discs are flat Cylinder parts: Size = (thickness, diameter, diameter),
+-- rotated 90 degrees about Z so the cylinder's X axis is vertical. The circular
+-- radius is therefore Y/Z, not X. Ball parts use their full size.
 local function circleRadius(part)
-    return part.Size.X / 2
+    local s = part.Size
+    if part.Shape == Enum.PartType.Cylinder then
+        return math.max(s.Y, s.Z) / 2
+    end
+    return math.max(s.X, s.Y, s.Z) / 2
 end
 
 local function untrackCirclePart(part, becomesGhost)
     local info = circleActive[part]
     if info then
         if becomesGhost then
-            circleGhosts[#circleGhosts + 1] = { pos = info.pos, radius = info.radius, goneAt = os.clock() }
+            -- use the largest radius this telegraph reached (animated discs shrink)
+            circleGhosts[#circleGhosts + 1] = { pos = info.pos, radius = info.maxRadius or info.radius, goneAt = os.clock() }
         end
         circleActive[part] = nil
     end
@@ -1280,11 +1288,13 @@ local function updateCirclePart(part)
     local visible = part.Transparency < 0.99
     local info = circleActive[part]
     if visible then
+        local r = circleRadius(part)
         if info then
             info.pos = part.Position
-            info.radius = circleRadius(part)
+            info.radius = r
+            if r > (info.maxRadius or 0) then info.maxRadius = r end
         else
-            circleActive[part] = { pos = part.Position, radius = circleRadius(part) }
+            circleActive[part] = { pos = part.Position, radius = r, maxRadius = r }
         end
     elseif info then
         -- Hidden again: the telegraph ended and the attack lands. Keep the area
@@ -1304,7 +1314,10 @@ local function trackCirclePart(part)
     end))
     conns[#conns + 1] = track(part:GetPropertyChangedSignal("Size"):Connect(function()
         local info = circleActive[part]
-        if info then info.radius = circleRadius(part) end
+        if info then
+            info.radius = circleRadius(part)
+            if info.radius > (info.maxRadius or 0) then info.maxRadius = info.radius end
+        end
     end))
     conns[#conns + 1] = track(part:GetPropertyChangedSignal("Shape"):Connect(function() updateCirclePart(part) end))
     conns[#conns + 1] = track(part.Destroying:Connect(function() untrackCirclePart(part, true) end))
@@ -1349,14 +1362,16 @@ local function getDodgeGoal(pos)
     circleGhosts = kept
 
     local best = nil
-    local bestDist = math.huge
+    local bestDepth = -math.huge
 
     local function consider(center, radius)
         local dx, dz = pos.X - center.X, pos.Z - center.Z
         local d = math.sqrt(dx * dx + dz * dz)
         local safeR = radius + CFG.dodgeMargin
-        if d < safeR and d < bestDist then
-            bestDist = d
+        -- deepest inside wins, so a big outer disc beats a small concentric one
+        local depth = safeR - d
+        if depth > 0 and depth > bestDepth then
+            bestDepth = depth
             best = { center = center, safeR = safeR }
         end
     end
