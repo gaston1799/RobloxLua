@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.28"
+local WIP_VERSION = "0.7.29"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -4179,6 +4179,32 @@ local function runPetProbe()
                 break
             end
         end
+    end
+    add("LocalPlayer Pet attr: " .. tostring(LocalPlayer and LocalPlayer:GetAttribute("Pet"))
+        .. " HideOtherPets: " .. tostring(LocalPlayer and LocalPlayer:GetAttribute("HideOtherPets")))
+
+    -- any other pet scripts (pet menu UI, inventory client) under PlayerGui / PlayerScripts
+    local seenPet = {}
+    for _, root in ipairs({ ps, LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui") }) do
+        if root then
+            for _, d in ipairs(root:GetDescendants()) do
+                if d:IsA("LuaSourceContainer") then
+                    local okN, name = pcall(function() return d.Name end)
+                    if okN and type(name) == "string" and string.find(string.lower(name), "pet", 1, true)
+                        and name ~= "SkillPetClient" and name ~= "PetSkillFX" and name ~= "PetList" then
+                        local okF, full = pcall(function() return d:GetFullName() end)
+                        local key = okF and full or name
+                        if not seenPet[key] then
+                            seenPet[key] = true
+                            targets[#targets + 1] = { name = key, inst = d, extra = true }
+                        end
+                    end
+                end
+            end
+        end
+    end
+    for _, t in ipairs(targets) do
+        if t.extra then add("pet script: " .. t.name) end
     end
     for _, t in ipairs(targets) do
         local src = nil
