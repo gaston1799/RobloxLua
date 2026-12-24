@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.17"
+local WIP_VERSION = "0.7.18"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -1322,6 +1322,7 @@ local Dodge = {
     folder = nil,
     folderConns = {},
     blockShape = (Enum.PartType.Block or "Block"),
+    watch = {},        -- dodge responsiveness probe state (set in step)
 }
 
 function Dodge.isCircle(part)
@@ -1408,7 +1409,7 @@ function Dodge.updateRect(part)
             if hx > info.maxX then info.maxX = hx end
             if hz > info.maxZ then info.maxZ = hz end
         else
-            Dodge.rectActive[part] = { cframe = part.CFrame, halfX = hx, halfZ = hz, maxX = hx, maxZ = hz }
+            Dodge.rectActive[part] = { cframe = part.CFrame, halfX = hx, halfZ = hz, maxX = hx, maxZ = hz, born = os.clock() }
         end
     elseif info then
         Dodge.pushRectGhost(info)
@@ -1435,7 +1436,7 @@ function Dodge.updateCircle(part)
             info.radius = r
             if r > (info.maxRadius or 0) then info.maxRadius = r end
         else
-            circleActive[part] = { pos = part.Position, radius = r, maxRadius = r }
+            circleActive[part] = { pos = part.Position, radius = r, maxRadius = r, born = os.clock() }
         end
     elseif info then
         -- Hidden again: the telegraph ended and the hit lands now. Keep the area
@@ -1520,7 +1521,7 @@ local function getDodgeGoal(pos)
     local best = nil
     local bestDepth = -math.huge
 
-    local function considerCircle(center, radius, homing)
+    local function considerCircle(center, radius, homing, born)
         if homing then return end -- the disc is glued to me; running outward cannot help
         local dx, dz = pos.X - center.X, pos.Z - center.Z
         local d = math.sqrt(dx * dx + dz * dz)
@@ -1529,7 +1530,7 @@ local function getDodgeGoal(pos)
         local depth = safeR - d
         if depth > 0 and depth > bestDepth then
             bestDepth = depth
-            best = { center = center, safeR = safeR }
+            best = { center = center, safeR = safeR, born = born }
         end
     end
 
@@ -1537,7 +1538,7 @@ local function getDodgeGoal(pos)
     -- the position in the lane's own frame; the expanded rectangle is
     -- |lx| < halfX + margin, |lz| < halfZ + margin. Escape through the nearer
     -- side — lanes are long and narrow, so that is almost always a sideways step.
-    local function considerRect(cf, halfX, halfZ)
+    local function considerRect(cf, halfX, halfZ, born)
         local ok, localPos = pcall(function() return cf:PointToObjectSpace(pos) end)
         if not ok or not localPos then return end
         local lx, lz = localPos.X, localPos.Z
@@ -1547,7 +1548,7 @@ local function getDodgeGoal(pos)
         if rx > 0 and rz > 0 and depth > bestDepth then
             bestDepth = depth
             best = {
-                rect = true, cframe = cf, depth = depth,
+                rect = true, cframe = cf, depth = depth, born = born,
                 exitX = rx <= rz,
                 signX = (lx >= 0) and 1 or -1,
                 signZ = (lz >= 0) and 1 or -1,
@@ -1556,13 +1557,13 @@ local function getDodgeGoal(pos)
     end
 
     for _, info in pairs(circleActive) do
-        considerCircle(info.pos, info.radius, info.homing)
+        considerCircle(info.pos, info.radius, info.homing, info.born)
     end
     for _, g in ipairs(circleGhosts) do
         considerCircle(g.pos, g.radius)
     end
     for _, info in pairs(Dodge.rectActive) do
-        considerRect(info.cframe, info.halfX, info.halfZ)
+        considerRect(info.cframe, info.halfX, info.halfZ, info.born)
     end
     for _, g in ipairs(Dodge.rectGhosts) do
         considerRect(g.cframe, g.halfX, g.halfZ)
@@ -1581,7 +1582,7 @@ local function getDodgeGoal(pos)
         if dir.Magnitude < 0.01 then dir = Vector3.new(1, 0, 0) end
         dir = dir.Unit
         local step = best.depth + 0.5
-        teamLog("dodge", string.format("pos=(%.1f,%.1f) lane exit=(%.2f,%.2f) depth=%.1f", pos.X, pos.Z, dir.X, dir.Z, best.depth), 1)
+        teamLog("dodge", string.format("pos=(%.1f,%.1f) lane exit=(%.2f,%.2f) depth=%.1f age=%.2f", pos.X, pos.Z, dir.X, dir.Z, best.depth, now - (best.born or now)), 1)
         return {
             kind = "dodge",
             pos = Vector3.new(pos.X + dir.X * step, pos.Y, pos.Z + dir.Z * step),
@@ -1591,7 +1592,7 @@ local function getDodgeGoal(pos)
     local away = Vector3.new(pos.X - best.center.X, 0, pos.Z - best.center.Z)
     if away.Magnitude < 0.01 then away = Vector3.new(1, 0, 0) end
     away = away.Unit
-    teamLog("dodge", string.format("pos=(%.1f,%.1f) center=(%.1f,%.1f) safeR=%.1f", pos.X, pos.Z, best.center.X, best.center.Z, best.safeR), 1)
+    teamLog("dodge", string.format("pos=(%.1f,%.1f) center=(%.1f,%.1f) safeR=%.1f age=%.2f", pos.X, pos.Z, best.center.X, best.center.Z, best.safeR, now - (best.born or now)), 1)
     return {
         kind = "dodge",
         pos = Vector3.new(best.center.X + away.X * best.safeR, pos.Y, best.center.Z + away.Z * best.safeR),
@@ -2357,6 +2358,8 @@ local Combat = {
     boxSize = Vector3.new(5, 7, 6.18),
     configCache = nil,
     configTried = false,
+    styleSeen = nil, -- last DStyle logged (telemetry)
+    attacks = 0,     -- direct attacks fired (telemetry)
     -- fallback numbers (from WeaponConfig.Styles) in case the config cannot be read
     fallback = {
         Blade = { cooldown = 0.42, range = 12 },
@@ -2410,7 +2413,13 @@ function Combat.current(character)
     if not character then return nil end
     local ok, style = pcall(function() return character:GetAttribute("DStyle") end)
     if not ok then return nil end
-    return Combat.profile(style)
+    local profile = Combat.profile(style)
+    if profile and Combat.styleSeen ~= profile.style then
+        Combat.styleSeen = profile.style
+        teamLog("attack", string.format("DStyle=%s cooldown=%.2f range=%.1f shapes=%d",
+            profile.style, profile.cooldown, profile.range, profile.attacks and #profile.attacks or 0), 3)
+    end
+    return profile
 end
 
 -- Oriented bounding-box overlap (separating axis test, 15 axes).
@@ -2538,6 +2547,8 @@ function Combat.resolveModules()
     if okSwing and weaponSwing then mods.weaponSwing = weaponSwing end
     if mods.fireAttack or mods.weaponSwing then
         Combat.modules = mods
+        teamLog("attack", string.format("modules direct fire=%s swing=%s",
+            tostring(mods.fireAttack ~= nil), tostring(mods.weaponSwing ~= nil)), 5)
         return mods
     end
     return nil
@@ -2589,6 +2600,8 @@ local function doAttack(enemy, root)
             -- Swing checks the style cooldown itself, advances the combo and fires the remote
             Combat.last = now
             pcall(mods.weaponSwing, character)
+            Combat.attacks = Combat.attacks + 1
+            teamLog("combat", string.format("attacks=%d style=%s", Combat.attacks, profile.style), 10)
             return
         end
         if Combat.held then return end
@@ -2606,6 +2619,8 @@ local function doAttack(enemy, root)
         Combat.last = now
         -- 6th argument true skips the AutoAttack icon deselect the Q action does
         pcall(mods.fireAttack, Combat.boxSize, character, Combat.counter, "None", root.CFrame * Combat.boxOffset, true)
+        Combat.attacks = Combat.attacks + 1
+        teamLog("combat", string.format("attacks=%d style=melee combo=%d", Combat.attacks, Combat.counter), 10)
         return
     end
     if Combat.held then return end
@@ -2992,6 +3007,37 @@ local function step(dt)
     end
     currentGoal = avoidBlockedGoal(currentGoal, root and root.Position, origin)
     coordination.phase = currentGoal and currentGoal.kind or (followEnabled and "idle: no target" or "idle: follow off")
+
+    -- Dodge responsiveness probe: if a dodge goal is active but the character
+    -- moves far less than walkSpeed allows in 0.5 s, log why (walk speed,
+    -- velocity, humanoid state, current attack age) so slow escapes show up in
+    -- /logs instead of only as unexplained hits.
+    local dodgeWatch = Dodge.watch
+    if root and humanoid and currentGoal and currentGoal.kind == "dodge" and currentGoal.pos then
+        local now = os.clock()
+        if not dodgeWatch.since then
+            dodgeWatch.since, dodgeWatch.pos, dodgeWatch.logged = now, root.Position, false
+        elseif not dodgeWatch.logged and now - dodgeWatch.since >= 0.5 then
+            dodgeWatch.logged = true
+            local p = root.Position
+            local moved = (p - dodgeWatch.pos).Magnitude
+            local elapsed = now - dodgeWatch.since
+            if moved < CFG.walkSpeed * elapsed * 0.5 then
+                local goalPos = currentGoal.pos
+                local vel = root.AssemblyLinearVelocity or root.Velocity
+                local speed = vel and math.sqrt(vel.X * vel.X + vel.Z * vel.Z) or 0
+                local state = "?"
+                local okState, st = pcall(function() return humanoid:GetState().Name end)
+                if okState and type(st) == "string" then state = st end
+                teamLog("dodge-stuck", string.format(
+                    "moved=%.1f in=%.2fs speed=%.0f ws=%.0f state=%s pos=(%.1f,%.1f) goal=(%.1f,%.1f) dgoal=%.1f swingAge=%.2f",
+                    moved, elapsed, speed, humanoid.WalkSpeed or 0, state, p.X, p.Z,
+                    goalPos.X, goalPos.Z, (goalPos - p).Magnitude, os.clock() - (Combat.last or 0)), 1)
+            end
+        end
+    else
+        dodgeWatch.since = nil
+    end
 
     -- keep the weapon touch watcher armed only while chasing a weapon
     if currentGoal and currentGoal.kind == "weapon" then
@@ -3601,7 +3647,10 @@ local function runDeepProbe()
     sendProbe("deepprobe", table.concat(lines, "\n"))
 end
 
--- Health-drop probe: tells us when damage lands relative to the circles.
+-- Health-drop probe: tells us when damage lands relative to the telegraphs, and
+-- what state the bot was in (speed / walk speed / humanoid state / whether a
+-- lane or a homing circle was on it) so failed dodges can be diagnosed from
+-- /logs alone.
 local function watchDamage(char)
     if not char then return end
     local hum = char:FindFirstChildOfClass("Humanoid")
@@ -3612,7 +3661,12 @@ local function watchDamage(char)
             local dmg = last - hp
             local root = char:FindFirstChild("HumanoidRootPart")
             local px, pz = 0, 0
-            if root then px, pz = root.Position.X, root.Position.Z end
+            local speed = 0
+            if root then
+                px, pz = root.Position.X, root.Position.Z
+                local vel = root.AssemblyLinearVelocity or root.Velocity
+                if vel then speed = math.sqrt(vel.X * vel.X + vel.Z * vel.Z) end
+            end
             local bestDesc = nil
             local bestDist = math.huge
             for _, info in pairs(circleActive) do
@@ -3620,7 +3674,7 @@ local function watchDamage(char)
                 local d = math.sqrt(dx * dx + dz * dz)
                 if d < bestDist then
                     bestDist = d
-                    bestDesc = string.format("active r=%.1f d=%.1f", info.maxRadius or info.radius, d)
+                    bestDesc = string.format("active r=%.1f d=%.1f%s", info.maxRadius or info.radius, d, info.homing and " homing" or "")
                 end
             end
             for _, g in ipairs(circleGhosts) do
@@ -3631,8 +3685,29 @@ local function watchDamage(char)
                     bestDesc = string.format("ghost r=%.1f d=%.1f", g.radius, d)
                 end
             end
-            teamLog("damage", string.format("dmg=%.0f hp=%.0f pos=(%.1f,%.1f) near=%s phase=%s",
-                dmg, hp, px, pz, bestDesc or "none", tostring(coordination.phase)))
+            local laneDesc = nil
+            if root then
+                local rp = root.Position
+                for _, info in pairs(Dodge.rectActive) do
+                    local ok, lp = pcall(function() return info.cframe:PointToObjectSpace(rp) end)
+                    if ok and lp then
+                        local ex, ez = info.halfX + CFG.dodgeMargin, info.halfZ + CFG.dodgeMargin
+                        local rx, rz = ex - math.abs(lp.X), ez - math.abs(lp.Z)
+                        if rx > 0 and rz > 0 then
+                            laneDesc = string.format("lane depth=%.1f hx=%.1f hz=%.1f", math.min(rx, rz), info.halfX, info.halfZ)
+                            break
+                        end
+                    end
+                end
+            end
+            local state = "?"
+            local okState, st = pcall(function() return hum:GetState().Name end)
+            if okState and type(st) == "string" then state = st end
+            teamLog("damage", string.format(
+                "dmg=%.0f hp=%.0f pos=(%.1f,%.1f) near=%s phase=%s ws=%.0f speed=%.0f state=%s swingAge=%.2f%s",
+                dmg, hp, px, pz, bestDesc or "none", tostring(coordination.phase),
+                hum.WalkSpeed or 0, speed, state, os.clock() - (Combat.last or 0),
+                laneDesc and (" " .. laneDesc) or ""))
         end
         last = hp
     end))
