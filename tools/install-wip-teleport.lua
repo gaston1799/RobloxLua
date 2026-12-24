@@ -34,7 +34,7 @@ local source = [====[--[[
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.6"
+local WIP_VERSION = "0.7.7"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -81,7 +81,7 @@ local CFG = {
     clickRange = 5,           -- studs; click enemies within this range
     clickInterval = 0.15,     -- seconds between clicks
     dodgeMargin = 3,          -- extra studs beyond the circle radius to keep
-    dodgeGhostSeconds = 3,    -- keep avoiding a circle this long after it disappears
+    dodgeCooldownSeconds = 5, -- same assumed cooldown for every circle hazard: stay out this long after it was last seen
 }
 
 -- ===== SERVICES =====
@@ -1236,9 +1236,9 @@ local function getCurrentMap()
 end
 
 -- ===== DODGE (avoid attack circles) =====
--- Circle telegraph parts in BossFXLocal: while visible they're a warning, and
--- when they disappear the attack lands. Stay out of their area for
--- dodgeGhostSeconds after they vanish.
+-- Circle hazard parts in BossFXLocal (spawned by the map / boss, no enemy
+-- required): while visible they're dangerous, and after they vanish stay out of
+-- the area for the same assumed cooldown (dodgeCooldownSeconds) for every circle.
 -- Tracked with instance events (DescendantAdded/Removed + Transparency/Position/
 -- Size/Shape changes) instead of rescanning the folder every 0.1 s.
 
@@ -1264,13 +1264,16 @@ local function circleRadius(part)
     return math.max(s.X, s.Y, s.Z) / 2
 end
 
+local function pushCircleGhost(info)
+    if not info then return end
+    -- use the largest radius this telegraph reached (animated discs shrink)
+    circleGhosts[#circleGhosts + 1] = { pos = info.pos, radius = info.maxRadius or info.radius, goneAt = os.clock() }
+end
+
 local function untrackCirclePart(part, becomesGhost)
     local info = circleActive[part]
     if info then
-        if becomesGhost then
-            -- use the largest radius this telegraph reached (animated discs shrink)
-            circleGhosts[#circleGhosts + 1] = { pos = info.pos, radius = info.maxRadius or info.radius, goneAt = os.clock() }
-        end
+        if becomesGhost then pushCircleGhost(info) end
         circleActive[part] = nil
     end
     local conns = circlePartConns[part]
@@ -1297,9 +1300,11 @@ local function updateCirclePart(part)
             circleActive[part] = { pos = part.Position, radius = r, maxRadius = r }
         end
     elseif info then
-        -- Hidden again: the telegraph ended and the attack lands. Keep the area
-        -- dangerous as a ghost for dodgeGhostSeconds.
-        untrackCirclePart(part, true)
+        -- Hidden again: the hazard ended. Keep the area dangerous as a ghost for
+        -- the assumed cooldown (dodgeCooldownSeconds), but keep watching the part
+        -- in case it is shown again.
+        pushCircleGhost(info)
+        circleActive[part] = nil
     end
 end
 
@@ -1355,7 +1360,7 @@ local function getDodgeGoal(pos)
     local now = os.clock()
     local kept = {}
     for _, g in ipairs(circleGhosts) do
-        if now - g.goneAt < CFG.dodgeGhostSeconds then
+        if now - g.goneAt < CFG.dodgeCooldownSeconds then
             kept[#kept + 1] = g
         end
     end
