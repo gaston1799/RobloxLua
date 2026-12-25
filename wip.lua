@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.41"
+local WIP_VERSION = "0.7.42"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -1891,7 +1891,37 @@ local function dungeonGateGoal(pos)
     for _, gate in ipairs(gates) do
         local gz = gate.Position.Z
         if gz > pos.Z + 5 then
-            return Vector3.new(pos.X, pos.Y, gz + 14)
+            -- head for the centre of the next area beyond that gate, so the bot
+            -- walks well through the gate instead of stopping just past it
+            local areas = bestMap:FindFirstChild("Areas")
+            if areas then
+                local bestAreaZ, bestAreaPos = nil, nil
+                for _, area in ipairs(areas:GetChildren()) do
+                    local spawns = area:FindFirstChild("EnemySpawns")
+                    if spawns then
+                        local sx, sy, sz, n = 0, 0, 0, 0
+                        for _, d in ipairs(spawns:GetChildren()) do
+                            if d:IsA("BasePart") then
+                                sx = sx + d.Position.X
+                                sy = sy + d.Position.Y
+                                sz = sz + d.Position.Z
+                                n = n + 1
+                            end
+                        end
+                        if n > 0 then
+                            local az = sz / n
+                            if az > gz + 20 and (not bestAreaZ or az < bestAreaZ) then
+                                bestAreaZ = az
+                                bestAreaPos = Vector3.new(sx / n, sy / n, az)
+                            end
+                        end
+                    end
+                end
+                if bestAreaPos then
+                    return Vector3.new(bestAreaPos.X, pos.Y, bestAreaPos.Z)
+                end
+            end
+            return Vector3.new(pos.X, pos.Y, gz + 40)
         end
     end
     return nil
