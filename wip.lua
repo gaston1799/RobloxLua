@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.36"
+local WIP_VERSION = "0.7.37"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -3169,6 +3169,14 @@ function Skill.hatchTick()
     Skill.petTryAt = 0
 end
 
+-- throttled diagnostic so a bot that silently stops casting tells us why
+function Skill.diag(reason, extra)
+    local now = os.clock()
+    if now - (Skill.diagAt or 0) < 10 then return end
+    Skill.diagAt = now
+    teamLog("skill", reason .. (extra and (" " .. extra) or ""), 10)
+end
+
 function Skill.tick(root, humanoid, char, enemy, enemyPos, nearEnemies, dodging)
     if not char or not humanoid then return end
     Skill.load()
@@ -3196,11 +3204,33 @@ function Skill.tick(root, humanoid, char, enemy, enemyPos, nearEnemies, dodging)
         if Skill.tool then pcall(function() Skill.tool:Deactivate() end) end
         Skill.channel = nil
     end
-    if not enemy or not enemyPos or not root then return end
+    if not enemy or not enemyPos or not root then
+        Skill.diag("no-target", "root=" .. tostring(root ~= nil) .. " enemy=" .. tostring(enemy ~= nil) .. " epos=" .. tostring(enemyPos ~= nil))
+        return
+    end
     local dx, dz = enemyPos.X - root.Position.X, enemyPos.Z - root.Position.Z
     local dist = math.sqrt(dx * dx + dz * dz)
     local picked = Skill.pick(char, dist, aoeWanted, now, dodging)
-    if not picked then return end
+    if not picked then
+        local parts = {}
+        local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
+        for _, container in ipairs({ char, backpack }) do
+            if container then
+                for _, ch in ipairs(container:GetChildren()) do
+                    if ch:IsA("Tool") then
+                        local nm = ch:GetAttribute("SkillName")
+                        local d2 = nm and Skill.skills and Skill.skills[nm]
+                        parts[#parts + 1] = string.format("%s[st=%s nm=%s %s reach=%.0f in=%s next=%.1f]",
+                            tostring(ch.Name), tostring(ch:GetAttribute("SkillTool")), tostring(nm),
+                            d2 and tostring(d2.Kind) or "?", d2 and Skill.reach(d2) or -1, container.Name,
+                            (Skill.nextByName[nm or ""] or 0) - now)
+                    end
+                end
+            end
+        end
+        Skill.diag(string.format("no-pick dist=%.1f aoe=%s dodge=%s", dist, tostring(aoeWanted), tostring(dodging)), table.concat(parts, " | "))
+        return
+    end
     local tool, name, def = picked.tool, picked.name, picked.def
     if tool ~= Skill.tool or name ~= Skill.name then
         Skill.tool, Skill.name, Skill.def = tool, name, def
@@ -3660,6 +3690,8 @@ local function step(dt)
         end
         local dodging = currentGoal ~= nil and currentGoal.kind == "dodge"
         Skill.tick(root, humanoid, char, enemy, enemyPos, nearEnemies, dodging)
+    else
+        Skill.diag("cast toggle off ([J])")
     end
 
     -- arrow
