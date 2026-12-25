@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.43"
+local WIP_VERSION = "0.7.44"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -1855,76 +1855,73 @@ local function armWeaponTouch(pickup)
     end
 end
 
--- ===== DUNGEON GATE PROGRESSION =====
+-- ===== DUNGEON AREA PROGRESSION =====
 -- Each dungeon map (Workspace.DungeonMap.<Map>) is a chain of areas along +Z
--- separated by gates: Divider_Gate1 and Divider_Gate2 (their GateStreet part
--- sits at the gate). Walking through the gate triggers the next wave - the HUD
--- map name is not needed. Returns the world point of the next gate ahead of pos
--- (slightly past it so the bot walks through it), or nil when no gate is ahead.
+-- (Areas.Area1 / Area2 / Area3, each with EnemySpawns parts) separated by gates
+-- (Divider_Gate1 / Divider_Gate2). Walking through a gate triggers the next
+-- wave; after a timeout the game also teleports the party into the next area.
+-- Returns a per-account point near the centre of the nearest area ahead of pos
+-- (skipping the one the bot is already in), or nil when no area is ahead.
 local function dungeonGateGoal(pos)
     if game.PlaceId == 5712833750 then return nil end
     local mapFolder = Workspace:FindFirstChild("DungeonMap")
     if not mapFolder then return nil end
-    local function gateStreetOf(map, nm)
-        local divider = map:FindFirstChild(nm, true)
-        if not divider then return nil end
-        local street = divider:FindFirstChild("GateStreet", true)
-        if street and street:IsA("BasePart") then return street end
-        if divider:IsA("BasePart") then return divider end
-        return nil
-    end
+    -- pick the dungeon map nearest to the bot (maps sit at different X)
     local bestMap, bestDist = nil, math.huge
     for _, map in ipairs(mapFolder:GetChildren()) do
-        local g = gateStreetOf(map, "Divider_Gate1")
-        if g then
-            local d = math.abs(pos.X - g.Position.X)
+        local areas = map:FindFirstChild("Areas")
+        local ref = nil
+        if areas then
+            local area1 = areas:FindFirstChild("Area1")
+            local spawns = area1 and area1:FindFirstChild("EnemySpawns")
+            if spawns then
+                for _, d in ipairs(spawns:GetChildren()) do
+                    if d:IsA("BasePart") then ref = d; break end
+                end
+            end
+        end
+        if not ref then
+            local divider = map:FindFirstChild("Divider_Gate1", true)
+            local street = divider and divider:FindFirstChild("GateStreet", true)
+            if street and street:IsA("BasePart") then ref = street
+            elseif divider and divider:IsA("BasePart") then ref = divider end
+        end
+        if ref then
+            local d = math.abs(pos.X - ref.Position.X)
             if d < bestDist then bestDist = d; bestMap = map end
         end
     end
     if not bestMap or bestDist > 1500 then return nil end
-    local gates = {}
-    for _, nm in ipairs({ "Divider_Gate1", "Divider_Gate2" }) do
-        local g = gateStreetOf(bestMap, nm)
-        if g then gates[#gates + 1] = g end
-    end
-    table.sort(gates, function(a, b) return a.Position.Z < b.Position.Z end)
-    for _, gate in ipairs(gates) do
-        local gz = gate.Position.Z
-        if gz > pos.Z + 5 then
-            -- head for the centre of the next area beyond that gate, so the bot
-            -- walks well through the gate instead of stopping just past it
-            local areas = bestMap:FindFirstChild("Areas")
-            if areas then
-                local bestAreaZ, bestAreaPos = nil, nil
-                for _, area in ipairs(areas:GetChildren()) do
-                    local spawns = area:FindFirstChild("EnemySpawns")
-                    if spawns then
-                        local sx, sy, sz, n = 0, 0, 0, 0
-                        for _, d in ipairs(spawns:GetChildren()) do
-                            if d:IsA("BasePart") then
-                                sx = sx + d.Position.X
-                                sy = sy + d.Position.Y
-                                sz = sz + d.Position.Z
-                                n = n + 1
-                            end
-                        end
-                        if n > 0 then
-                            local az = sz / n
-                            if az > gz + 20 and (not bestAreaZ or az < bestAreaZ) then
-                                bestAreaZ = az
-                                bestAreaPos = Vector3.new(sx / n, sy / n, az)
-                            end
-                        end
-                    end
-                end
-                if bestAreaPos then
-                    return Vector3.new(bestAreaPos.X, pos.Y, bestAreaPos.Z)
+
+    -- nearest area centre (EnemySpawns centroid) ahead of the bot
+    local areas = bestMap:FindFirstChild("Areas")
+    if not areas then return nil end
+    local bestZ, bestX = nil, nil
+    for _, area in ipairs(areas:GetChildren()) do
+        local spawns = area:FindFirstChild("EnemySpawns")
+        if spawns then
+            local sx, sz, n = 0, 0, 0
+            for _, d in ipairs(spawns:GetChildren()) do
+                if d:IsA("BasePart") then
+                    sx = sx + d.Position.X
+                    sz = sz + d.Position.Z
+                    n = n + 1
                 end
             end
-            return Vector3.new(pos.X, pos.Y, gz + 40)
+            if n > 0 then
+                local cx, cz = sx / n, sz / n
+                if cz > pos.Z + 25 and (not bestZ or cz < bestZ) then
+                    bestZ, bestX = cz, cx
+                end
+            end
         end
     end
-    return nil
+    if not bestX then return nil end
+
+    -- deterministic per-account offset near that centre so bots do not stack
+    local angle = (LocalPlayer.UserId % 360) * math.rad(1)
+    local radius = 8 + (LocalPlayer.UserId % 9)
+    return Vector3.new(bestX + math.cos(angle) * radius, pos.Y, bestZ + math.sin(angle) * radius)
 end
 
 local function decideGoal(pos, humanoid)
@@ -1973,12 +1970,14 @@ local function decideGoal(pos, humanoid)
         end
     end
 
-    -- 4b) no enemy alive: walk through the next dungeon gate to trigger the next
-    -- wave (the gates are real map parts, not the HUD/map name)
-    if not enemy then
+    -- 4b) no enemy alive: when follow is off, head for a random-ish point near the
+    -- centre of the next area ahead (through the gate) to trigger the next wave
+    -- and wait there for the game's timeout teleport. With follow on, the follow
+    -- step below leads instead; with enemies alive the bot stays in the fight.
+    if not enemy and not followEnabled then
         local gatePos = dungeonGateGoal(pos)
         if gatePos then
-            teamLog("gate", string.format("to gate (%.0f,%.0f) from (%.0f,%.0f)", gatePos.X, gatePos.Z, pos.X, pos.Z), 2)
+            teamLog("gate", string.format("next area (%.0f,%.0f) from (%.0f,%.0f)", gatePos.X, gatePos.Z, pos.X, pos.Z), 2)
             return { kind = "gate", pos = gatePos }
         end
     end
