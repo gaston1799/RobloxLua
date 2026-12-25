@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.39"
+local WIP_VERSION = "0.7.40"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -4709,6 +4709,62 @@ local function runBossProbe()
     sendProbe("bossprobe", table.concat(lines, "\n"))
 end
 
+-- Gate/trigger probe: the dungeon is linear (Wave N -> walk through the gate /
+-- ZonePlus region to trigger Wave N+1). Finds the gate/trigger/zone parts in
+-- Workspace (name keywords) with class, position, size, transparency and
+-- attributes, plus the top-level Workspace children.
+local function runGateProbe()
+    local lines = {}
+    local function add(s) lines[#lines + 1] = s end
+    add("== gate probe v" .. WIP_VERSION .. " place=" .. tostring(game.PlaceId))
+    local okW, desc = pcall(function() return Workspace:GetDescendants() end)
+    if not okW or type(desc) ~= "table" then
+        sendProbe("gateprobe", table.concat(lines, "\n"))
+        return
+    end
+    local words = { "gate", "trigger", "wave", "zone", "barrier", "door", "next", "portal", "exit", "arena", "spawn" }
+    local char = LocalPlayer.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    local rx, rz = 0, 0
+    if root then rx, rz = root.Position.X, root.Position.Z end
+    local n = 0
+    for _, d in ipairs(desc) do
+        if d:IsA("BasePart") then
+            local okN, nm = pcall(function() return d.Name end)
+            local low = string.lower(tostring(okN and nm or ""))
+            local hit = false
+            for _, w in ipairs(words) do
+                if string.find(low, w, 1, true) then hit = true; break end
+            end
+            if hit then
+                n = n + 1
+                if n <= 80 then
+                    local okF, full = pcall(function() return d:GetFullName() end)
+                    local p = d.Position
+                    local s = d.Size
+                    local attrs = {}
+                    local okA, names = pcall(function() return d:GetAttributes() end)
+                    if okA and type(names) == "table" then
+                        for _, a in ipairs(names) do attrs[#attrs + 1] = tostring(a) .. "=" .. tostring(d:GetAttribute(a)) end
+                    end
+                    add(string.format("%s [%s] pos=(%.0f,%.0f,%.0f) dist=%.0f size=(%.0f,%.0f,%.0f) transp=%.2f collide=%s attrs=%s",
+                        tostring(okF and full or nm), tostring(d.ClassName), p.X, p.Y, p.Z,
+                        math.sqrt((p.X - rx) ^ 2 + (p.Z - rz) ^ 2), s.X, s.Y, s.Z, d.Transparency, tostring(d.CanCollide), table.concat(attrs, ",")))
+                end
+            end
+        end
+    end
+    add("matched parts: " .. n)
+    local okC, kids = pcall(function() return Workspace:GetChildren() end)
+    if okC then
+        for _, c in ipairs(kids) do
+            local okCl, cls = pcall(function() return c.ClassName end)
+            add("ws child " .. tostring(c.Name) .. " [" .. tostring(cls) .. "] children=" .. tostring(#c:GetChildren()))
+        end
+    end
+    sendProbe("gateprobe", table.concat(lines, "\n"))
+end
+
 -- Health-drop probe: tells us when damage lands relative to the telegraphs, and
 -- what state the bot was in (speed / walk speed / humanoid state / whether a
 -- lane or a homing circle was on it) so failed dodges can be diagnosed from
@@ -4827,6 +4883,12 @@ task.delay(34, function()
     if lifecycleEnv.WipStop == stopWip then
         local ok, err = pcall(runBossProbe)
         if not ok then teamLog("probe-error", "bossprobe: " .. tostring(err)) end
+    end
+end)
+task.delay(38, function()
+    if lifecycleEnv.WipStop == stopWip then
+        local ok, err = pcall(runGateProbe)
+        if not ok then teamLog("probe-error", "gateprobe: " .. tostring(err)) end
     end
 end)
 
