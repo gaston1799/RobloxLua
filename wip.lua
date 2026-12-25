@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.44"
+local WIP_VERSION = "0.7.45"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -224,12 +224,68 @@ end
 
 -- ===== DETECTION =====
 
+-- Hot-path caches: World:GetDescendants() over the dungeon map is far too heavy
+-- to run every frame (10 fps devices -> stalls -> prox prompts fail). The
+-- proximity prompts are kept in an event-driven set, enemy scans are cached for
+-- a short window, and frame time is sampled for the perf log.
+local Fast = {
+    promptSet = {},        -- enabled ProximityPrompt -> true
+    promptConns = {},      -- ProximityPrompt -> Enabled-changed connection
+    promptHooked = false,
+    promptHookConns = {},
+    enemyCache = nil,
+    enemyCacheAt = 0,
+    frames = 0,
+    accum = 0,
+}
+
+function Fast.hookPrompt(prompt)
+    if Fast.promptConns[prompt] then return end
+    Fast.promptConns[prompt] = prompt:GetPropertyChangedSignal("Enabled"):Connect(function()
+        if prompt.Parent == nil then return end
+        if prompt.Enabled then
+            Fast.promptSet[prompt] = true
+        else
+            Fast.promptSet[prompt] = nil
+        end
+    end)
+    if prompt.Enabled then Fast.promptSet[prompt] = true end
+end
+
+function Fast.unhookPrompt(prompt)
+    local c = Fast.promptConns[prompt]
+    if c then
+        c:Disconnect()
+        Fast.promptConns[prompt] = nil
+    end
+    Fast.promptSet[prompt] = nil
+end
+
+function Fast.initPrompts()
+    if Fast.promptHooked then return end
+    Fast.promptHooked = true
+    local ok, list = pcall(function() return Workspace:GetDescendants() end)
+    if ok and type(list) == "table" then
+        for _, d in ipairs(list) do
+            if d:IsA("ProximityPrompt") then Fast.hookPrompt(d) end
+        end
+    end
+    Fast.promptHookConns[#Fast.promptHookConns + 1] = Workspace.DescendantAdded:Connect(function(inst)
+        if inst:IsA("ProximityPrompt") then Fast.hookPrompt(inst) end
+    end)
+    Fast.promptHookConns[#Fast.promptHookConns + 1] = Workspace.DescendantRemoving:Connect(function(inst)
+        if inst:IsA("ProximityPrompt") then Fast.unhookPrompt(inst) end
+    end)
+end
+
 local function getHumanoid(enemy)
     return enemy:FindFirstChildOfClass("Humanoid")
         or enemy:FindFirstChildWhichIsA("Humanoid", true)
 end
 
 local function scanEnemies()
+    local now = os.clock()
+    if Fast.enemyCache and now - Fast.enemyCacheAt < 0.08 then return Fast.enemyCache end
     local folder = Workspace:FindFirstChild(CFG.npcFolder)
     if not folder then return {} end
 
@@ -240,6 +296,7 @@ local function scanEnemies()
             list[#list + 1] = { model = child, humanoid = hum }
         end
     end
+    Fast.enemyCache, Fast.enemyCacheAt = list, now
     return list
 end
 
@@ -265,11 +322,15 @@ local function scanPickups()
 end
 
 -- Enabled ProximityPrompt objects in workspace (wave objectives to activate).
+-- Event-driven set (see Fast): no Workspace:GetDescendants() per call.
 local function scanProximities()
+    Fast.initPrompts()
     local list = {}
-    for _, d in ipairs(Workspace:GetDescendants()) do
-        if d:IsA("ProximityPrompt") and d.Enabled then
-            list[#list + 1] = d
+    for p in pairs(Fast.promptSet) do
+        if p.Parent and p.Enabled then
+            list[#list + 1] = p
+        else
+            Fast.promptSet[p] = nil
         end
     end
     return list
@@ -3682,6 +3743,13 @@ local function moveToDungeonPad(root, humanoid, pad, dt)
 end
 
 local function step(dt)
+    -- perf probe: sampled frame time over 10 s windows (see the perf log tag)
+    Fast.frames = Fast.frames + 1
+    Fast.accum = Fast.accum + dt
+    if Fast.accum >= 10 then
+        teamLog("perf", string.format("fps=%.1f dt=%.3fms", Fast.frames / Fast.accum, Fast.accum / Fast.frames * 1000), 10)
+        Fast.frames, Fast.accum = 0, 0
+    end
     local char = LocalPlayer.Character
     local root = char and char:FindFirstChild("HumanoidRootPart") or nil
     local humanoid = char and char:FindFirstChildOfClass("Humanoid") or nil
