@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.42"
+local WIP_VERSION = "0.7.43"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -3505,6 +3505,7 @@ end
 local lastDungeonJump = 0
 local stillPosition = nil
 local stillSince = nil
+local teleportLastPos = nil
 local function jumpWhileWaitingAtPad(root, humanoid, pad)
     if not autoDungeonEnabled or not root or not humanoid or humanoid.Health <= 0 or not pad then
         stillPosition, stillSince = nil, nil
@@ -3685,6 +3686,18 @@ local function step(dt)
     local char = LocalPlayer.Character
     local root = char and char:FindFirstChild("HumanoidRootPart") or nil
     local humanoid = char and char:FindFirstChildOfClass("Humanoid") or nil
+    -- teleport detector: the game auto-teleports the party into the next area
+    -- after a timeout (and on wave transitions); log big position jumps
+    if root then
+        local tpNow = root.Position
+        if teleportLastPos then
+            local jump = (tpNow - teleportLastPos).Magnitude
+            if jump > 60 then
+                teamLog("teleport", string.format("from=(%.0f,%.0f) to=(%.0f,%.0f) dist=%.0f phase=%s", teleportLastPos.X, teleportLastPos.Z, tpNow.X, tpNow.Z, jump, tostring(coordination.phase)), 1)
+            end
+        end
+        teleportLastPos = tpNow
+    end
     -- Use the same root position as the path blocker, and escape even when a
     -- team or dungeon wait would otherwise hold the character in place.
     local emergencyDodge = botEnabled and root and humanoid and humanoid.Health > 0
