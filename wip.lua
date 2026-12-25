@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.37"
+local WIP_VERSION = "0.7.38"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -2889,16 +2889,26 @@ function Skill.logRanking()
     teamLog("skillrank", "DPS " .. fmt(Skill.rows, "dps", 12) .. "\nAOE " .. fmt(Skill.aoeRows, "area", 12))
 end
 
--- usable reach per skill kind (studs); Line/Cone/Beam are aimed with the cursor
+-- usable reach per skill kind (studs); Line/Cone/Beam are aimed with the cursor.
+-- Range/Length can be 0 in SkillConfig (e.g. ShockPulse: Range = 0, Radius 13),
+-- so 0 falls back to Radius / a default instead of producing reach 0.
 function Skill.reach(def)
     if not def then return 0 end
     local kind = def.Kind or ""
+    local range = tonumber(def.Range)
+    local length = tonumber(def.Length)
+    local radius = tonumber(def.Radius)
     if kind == "Chain" then return (def.FirstSearchRadius or 14) + 6 end
-    if kind == "Projectile" then return def.Range or 120 end
-    if kind == "Strike" then return (def.Range or 50) * 0.95 end
-    if kind == "Line" or kind == "Cone" or kind == "Beam" then return (def.Length or 40) * 0.95 end
-    if kind == "Zone" then return 32 end
-    if kind == "Boomerang" then return def.Range or 42 end
+    if kind == "Projectile" then return (range and range > 0) and range or 120 end
+    if kind == "Strike" then
+        local r = (range and range > 0) and range or ((radius and radius > 0) and radius or 50)
+        return r * 0.95
+    end
+    if kind == "Line" or kind == "Cone" or kind == "Beam" then
+        return ((length and length > 0) and length or 40) * 0.95
+    end
+    if kind == "Zone" then return (range and range > 0) and range or 32 end
+    if kind == "Boomerang" then return (range and range > 0) and range or 42 end
     return 60
 end
 
@@ -4520,6 +4530,110 @@ local function runPetShopProbe()
     sendProbe("petshopprobe", table.concat(lines, "\n"))
 end
 
+-- Boss probe: BossShared / BossFSM layout, full source of BossConfig and
+-- BossFSM (boss types and their abilities), live boss instances (CollectionService
+-- tags + non-player models with a Humanoid) and the current map name.
+local function runBossProbe()
+    local lines = {}
+    local function add(s) lines[#lines + 1] = s end
+    local okMap, mapName = pcall(getCurrentMap)
+    add("== boss probe v" .. WIP_VERSION .. " place=" .. tostring(game.PlaceId) .. " map=" .. tostring(okMap and mapName or "?"))
+    local env = type(getgenv) == "function" and getgenv() or _G
+    local decompileFn = env.decompile or decompile
+    local getBytecode = env.getscriptbytecode or getscriptbytecode
+
+    local okRs, rs = pcall(function() return game:GetService("ReplicatedStorage") end)
+    local targets = {}
+    if okRs and rs then
+        local shared = rs:FindFirstChild("BossShared")
+        add("BossShared: " .. (shared and "found" or "missing"))
+        if shared then
+            for _, d in ipairs(shared:GetChildren()) do
+                local okC, cls = pcall(function() return d.ClassName end)
+                add("  " .. tostring(cls) .. " " .. tostring(d.Name))
+                if cls == "ModuleScript" and (d.Name == "BossConfig" or d.Name == "BossFXLib") then
+                    targets[#targets + 1] = { name = "BossShared." .. d.Name, inst = d }
+                end
+            end
+        end
+        local fsm = rs:FindFirstChild("BossFSM")
+        add("BossFSM: " .. (fsm and (tostring(fsm.ClassName) .. " " .. tostring(fsm.Name)) or "missing"))
+        if fsm then
+            local okC, cls = pcall(function() return fsm.ClassName end)
+            if cls == "ModuleScript" then
+                targets[#targets + 1] = { name = "BossFSM", inst = fsm }
+            else
+                for _, d in ipairs(fsm:GetDescendants()) do
+                    local okC2, cls2 = pcall(function() return d.ClassName end)
+                    if cls2 == "ModuleScript" or cls2 == "RemoteEvent" or cls2 == "RemoteFunction" then
+                        local okF, full = pcall(function() return d:GetFullName() end)
+                        add("  " .. tostring(cls2) .. " " .. tostring(okF and full or d.Name))
+                    end
+                end
+            end
+        end
+        for _, nm in ipairs({ "BossFX", "BossFXFast", "BossConfig" }) do
+            local x = rs:FindFirstChild(nm)
+            if x then add("RS child " .. nm .. " : " .. tostring(x.ClassName)) end
+        end
+    end
+
+    local okCS, cs = pcall(function() return game:GetService("CollectionService") end)
+    if okCS and cs then
+        for _, tag in ipairs({ "Boss", "NPC", "Enemy", "Dummy", "Dummy2" }) do
+            local okT, list = pcall(function() return cs:GetTagged(tag) end)
+            if okT and type(list) == "table" then
+                add("tag " .. tag .. ": " .. #list)
+                for i = 1, math.min(#list, 8) do
+                    local okF, full = pcall(function() return list[i]:GetFullName() end)
+                    add("  " .. tostring(okF and full or list[i]))
+                end
+            end
+        end
+    end
+    local okW, children = pcall(function() return Workspace:GetChildren() end)
+    if okW then
+        for _, c in ipairs(children) do
+            if c:IsA("Model") and Players:GetPlayerFromCharacter(c) == nil then
+                local h = c:FindFirstChildOfClass("Humanoid")
+                if h then
+                    local attrs = {}
+                    local okA, names = pcall(function() return c:GetAttributes() end)
+                    if okA and type(names) == "table" then
+                        for _, a in ipairs(names) do attrs[#attrs + 1] = tostring(a) .. "=" .. tostring(c:GetAttribute(a)) end
+                    end
+                    add("model " .. tostring(c.Name) .. " hp=" .. tostring(h.MaxHealth) .. " attrs: " .. table.concat(attrs, ", "))
+                end
+            end
+        end
+    end
+
+    for _, t in ipairs(targets) do
+        local src = nil
+        if type(getBytecode) == "function" then
+            local okB, bytes = pcall(getBytecode, t.inst)
+            if okB and type(bytes) == "string" and #bytes > 0 and type(decompileFn) == "function" then
+                local okD, text = pcall(decompileFn, bytes)
+                if okD and type(text) == "string" and #text > 0 then src = text end
+            end
+        end
+        if not src and type(decompileFn) == "function" then
+            local okD, text = pcall(decompileFn, t.inst)
+            if okD and type(text) == "string" and #text > 0 then src = text end
+        end
+        add("== " .. t.name .. " source (" .. tostring(src and #src or 0) .. " chars)")
+        if src then
+            local cap = 26000
+            if #src > cap then src = src:sub(1, cap) .. "\n...[truncated]" end
+            add(src)
+        else
+            add("decompile unavailable")
+        end
+        task.wait(1.5)
+    end
+    sendProbe("bossprobe", table.concat(lines, "\n"))
+end
+
 -- Health-drop probe: tells us when damage lands relative to the telegraphs, and
 -- what state the bot was in (speed / walk speed / humanoid state / whether a
 -- lane or a homing circle was on it) so failed dodges can be diagnosed from
@@ -4632,6 +4746,12 @@ task.delay(30, function()
     if lifecycleEnv.WipStop == stopWip then
         local ok, err = pcall(runPetShopProbe)
         if not ok then teamLog("probe-error", "petshopprobe: " .. tostring(err)) end
+    end
+end)
+task.delay(34, function()
+    if lifecycleEnv.WipStop == stopWip then
+        local ok, err = pcall(runBossProbe)
+        if not ok then teamLog("probe-error", "bossprobe: " .. tostring(err)) end
     end
 end)
 
