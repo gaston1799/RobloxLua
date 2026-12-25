@@ -34,7 +34,7 @@ local source = [====[--[[
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.33"
+local WIP_VERSION = "0.7.34"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -87,6 +87,8 @@ local CFG = {
     cameraCloseDistance = 5,  -- targets closer than this pull the camera back out of the body
     cameraCloseBack = 3,      -- studs the camera backs off at point-blank
     skillTopDownHeight = 26,  -- camera height above the target for AoE skill aiming
+    hatchInterval = 1.5,      -- seconds between pet-shop hatches
+    hatchReserve = 0,         -- shards kept back from auto hatch
     clickRange = 5,           -- studs; click enemies within this range
     clickInterval = 0.15,     -- seconds between clicks
     dodgeMargin = 3,          -- extra studs beyond a hazard radius/edge to keep
@@ -2788,7 +2790,7 @@ local Skill = {
     rows = nil, aoeRows = nil, byName = nil, nextByName = {},
     channel = nil, channelUntil = 0, equipAt = 0,
     cursorBias = nil, calibWant = nil,
-    petLoaded = false, petQuery = false, petRemote = false, petList = false,
+    petLoaded = false, petQuery = false, petRemote = false, petList = false, petDefs = false,
     petOwned = nil, petEquipped = nil, petSkillOnly = nil, petAt = 0, petTryAt = 0,
 }
 
@@ -3009,18 +3011,23 @@ function Skill.pets()
         local r = sp:FindFirstChild("Remote")
         local list = sp:FindFirstChild("PetList")
         local pets = nil
+        local defs = nil
         if list then
             local okL, pl = pcall(function() return require(list) end)
-            if okL and type(pl) == "table" and type(pl.Pets) == "table" then pets = pl.Pets end
+            if okL and type(pl) == "table" and type(pl.Pets) == "table" then
+                pets = pl.Pets
+                defs = pl
+            end
         end
-        return { q = q, r = r, pets = pets }
+        return { q = q, r = r, pets = pets, defs = defs }
     end)
     if ok and type(res) == "table" then
         Skill.petQuery = res.q or false
         Skill.petRemote = res.r or false
         Skill.petList = res.pets or false
+        Skill.petDefs = res.defs or false
     else
-        Skill.petQuery, Skill.petRemote, Skill.petList = false, false, false
+        Skill.petQuery, Skill.petRemote, Skill.petList, Skill.petDefs = false, false, false, false
     end
     return Skill.petQuery or nil, Skill.petRemote or nil, Skill.petList or nil
 end
@@ -3084,6 +3091,84 @@ function Skill.ensurePet(aoeWanted)
     pcall(function() remote:FireServer({ action = "equip", pet = best, skillOnly = skillOnly }) end)
     teamLog("pet", string.format("equip %s (was %s) skillOnly=%s", tostring(best), tostring(equipped), tostring(skillOnly)), 2)
     Skill.petAt = 0
+end
+
+-- Auto hatch: spend PetShards at the lobby pet shop
+-- (ReplicatedStorage.PetShop.Hatch:InvokeServer(eggName) -> {ok, pet}) on the egg
+-- whose unowned pets still beat what we own in the skill ranking (dpsRank or
+-- aoeRank better than the best owned pet's skill). Stops when shards run low or
+-- nothing better is left.
+function Skill.hatchTick()
+    local now = os.clock()
+    if now - (Skill.hatchAt or 0) < (CFG.hatchInterval or 1.5) then return end
+    Skill.hatchAt = now
+    if game.PlaceId ~= 5712833750 then return end
+    Skill.load()
+    local okRs, rs = pcall(function() return game:GetService("ReplicatedStorage") end)
+    local shop = okRs and rs and rs:FindFirstChild("PetShop") or nil
+    local hatch = shop and shop:FindFirstChild("Hatch") or nil
+    if not hatch then return end
+    local q = Skill.pets()
+    if not q or type(Skill.petList) ~= "table" or type(Skill.petDefs) ~= "table" or type(Skill.petDefs.EGGS) ~= "table" then return end
+    Skill.refreshPets()
+    local owned = type(Skill.petOwned) == "table" and Skill.petOwned or {}
+    local pets = Skill.petList
+    local bestDps, bestAoe = math.huge, math.huge
+    for pet, has in pairs(owned) do
+        if has == true then
+            local info = pets[pet]
+            local row = info and info.SkillKey and Skill.byName and Skill.byName[info.SkillKey]
+            if row then
+                bestDps = math.min(bestDps, row.dpsRank or math.huge)
+                bestAoe = math.min(bestAoe, row.aoeRank or math.huge)
+            end
+        end
+    end
+    local shards = tonumber(LocalPlayer:GetAttribute("PetShards")) or 0
+    local bestEgg, bestRank = nil, math.huge
+    for eggName, egg in pairs(Skill.petDefs.EGGS) do
+        local price = tonumber(egg.Price) or math.huge
+        if shards >= price + (CFG.hatchReserve or 0) then
+            for _, pair in ipairs(egg.Odds or {}) do
+                local pet = pair[1]
+                if owned[pet] ~= true then
+                    local info = pets[pet]
+                    local row = info and info.SkillKey and Skill.byName and Skill.byName[info.SkillKey]
+                    if row then
+                        local dpsR = row.dpsRank or math.huge
+                        local aoeR = row.aoeRank or math.huge
+                        if dpsR < bestDps or aoeR < bestAoe then
+                            local rank = math.min(dpsR, aoeR)
+                            if rank < bestRank then bestRank = rank; bestEgg = eggName end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    if not bestEgg then return end
+    if now - (Skill.hatchLogAt or 0) >= 5 then
+        Skill.hatchLogAt = now
+        teamLog("hatch", string.format("hatching %s shards=%d bestRank=%d", bestEgg, shards, bestRank), 5)
+    end
+    local ok, res = pcall(function() return hatch:InvokeServer(bestEgg) end)
+    if not ok then
+        teamLog("hatch", bestEgg .. " invoke error: " .. tostring(res), 2)
+        Skill.hatchAt = now + 8
+        return
+    end
+    if type(res) == "table" and res.ok then
+        teamLog("hatch", string.format("%s got pet=%s shards=%s", bestEgg, tostring(res.pet), tostring(LocalPlayer:GetAttribute("PetShards"))), 1)
+        if type(res.pet) == "string" then
+            if type(Skill.petOwned) ~= "table" then Skill.petOwned = {} end
+            Skill.petOwned[res.pet] = true
+        end
+    else
+        teamLog("hatch", bestEgg .. " rejected: " .. (type(res) == "table" and tostring(res.err) or tostring(res)), 2)
+        Skill.hatchAt = now + 8
+    end
+    Skill.petAt = 0
+    Skill.petTryAt = 0
 end
 
 function Skill.tick(root, humanoid, char, enemy, enemyPos, nearEnemies, dodging)
@@ -4517,6 +4602,16 @@ task.delay(30, function()
     if lifecycleEnv.WipStop == stopWip then
         local ok, err = pcall(runPetShopProbe)
         if not ok then teamLog("probe-error", "petshopprobe: " .. tostring(err)) end
+    end
+end)
+
+-- auto hatch loop: spends PetShards on pet eggs in the lobby (see Skill.hatchTick)
+task.spawn(function()
+    task.wait(6)
+    while updaterActive do
+        local ok, err = pcall(Skill.hatchTick)
+        if not ok then teamLog("probe-error", "hatch: " .. tostring(err)) end
+        task.wait(0.5)
     end
 end)
 watchDamage(LocalPlayer.Character)
