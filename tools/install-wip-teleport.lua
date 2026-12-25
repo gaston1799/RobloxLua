@@ -34,7 +34,7 @@ local source = [====[--[[
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.32"
+local WIP_VERSION = "0.7.33"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -4341,6 +4341,70 @@ local function runPetProbe()
     sendProbe("petprobe", table.concat(lines, "\n"))
 end
 
+-- Pet shop probe: shards, PetShop / PetGrass folders (Hatch remote etc.), the
+-- egg table (price + odds from PetList.EGGS) and lobby proximity prompts
+-- (egg machines / grass). Runs at boot in any place (lobby = 5712833750).
+local function runPetShopProbe()
+    local lines = {}
+    local function add(s) lines[#lines + 1] = s end
+    add("== petshop probe v" .. WIP_VERSION .. " place=" .. tostring(game.PlaceId))
+    add("PetShards=" .. tostring(LocalPlayer and LocalPlayer:GetAttribute("PetShards"))
+        .. " Pet=" .. tostring(LocalPlayer and LocalPlayer:GetAttribute("Pet")))
+
+    local okRs, rs = pcall(function() return game:GetService("ReplicatedStorage") end)
+    if okRs and rs then
+        for _, folderName in ipairs({ "PetShop", "PetGrass" }) do
+            local f = rs:FindFirstChild(folderName)
+            add(folderName .. ": " .. (f and "found" or "missing"))
+            if f then
+                for _, d in ipairs(f:GetDescendants()) do
+                    local okC, cls = pcall(function() return d.ClassName end)
+                    if okC and (string.find(cls, "Remote", 1, true) or cls == "ModuleScript" or cls == "ProximityPrompt") then
+                        local okF, full = pcall(function() return d:GetFullName() end)
+                        add("  " .. cls .. " " .. tostring(okF and full or d.Name))
+                    end
+                end
+            end
+        end
+        local sp = rs:FindFirstChild("SkillPets")
+        local pl = sp and sp:FindFirstChild("PetList")
+        if pl then
+            local okL, list = pcall(function() return require(pl) end)
+            if okL and type(list) == "table" then
+                local sh = list.SHARDS or {}
+                add("SHARDS: " .. tostring(sh.Common) .. "/" .. tostring(sh.Uncommon) .. "/" .. tostring(sh.Rare) .. "/" .. tostring(sh.Epic) .. "/" .. tostring(sh.Legendary))
+                for eggName, egg in pairs(list.EGGS or {}) do
+                    local odds = {}
+                    for _, o in ipairs(egg.Odds or {}) do odds[#odds + 1] = tostring(o[1]) .. ":" .. tostring(o[2]) end
+                    add(string.format("egg %s name=%s price=%s odds=%s", tostring(eggName), tostring(egg.Name), tostring(egg.Price), table.concat(odds, ",")))
+                end
+            end
+        end
+    end
+
+    local okW, desc = pcall(function() return Workspace:GetDescendants() end)
+    if okW and type(desc) == "table" then
+        local n, shown = 0, 0
+        local char = LocalPlayer.Character
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        for _, d in ipairs(desc) do
+            if d:IsA("ProximityPrompt") then
+                n = n + 1
+                if shown < 25 then
+                    shown = shown + 1
+                    local okF, full = pcall(function() return d:GetFullName() end)
+                    local okP, pos = pcall(function() return d.Parent and d.Parent.Position end)
+                    local dist = ""
+                    if okP and pos and root then dist = string.format(" d=%.0f", (root.Position - pos).Magnitude) end
+                    add("prompt " .. tostring(okF and full or d.Name) .. " action=" .. tostring(d.ActionText) .. " obj=" .. tostring(d.ObjectText) .. dist)
+                end
+            end
+        end
+        add("prompts total: " .. n)
+    end
+    sendProbe("petshopprobe", table.concat(lines, "\n"))
+end
+
 -- Health-drop probe: tells us when damage lands relative to the telegraphs, and
 -- what state the bot was in (speed / walk speed / humanoid state / whether a
 -- lane or a homing circle was on it) so failed dodges can be diagnosed from
@@ -4447,6 +4511,12 @@ task.delay(26, function()
     if lifecycleEnv.WipStop == stopWip then
         local ok, err = pcall(runPetProbe)
         if not ok then teamLog("probe-error", "petprobe: " .. tostring(err)) end
+    end
+end)
+task.delay(30, function()
+    if lifecycleEnv.WipStop == stopWip then
+        local ok, err = pcall(runPetShopProbe)
+        if not ok then teamLog("probe-error", "petshopprobe: " .. tostring(err)) end
     end
 end)
 watchDamage(LocalPlayer.Character)
