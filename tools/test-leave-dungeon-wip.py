@@ -16,6 +16,8 @@ local function myPickup() return nil end
 local function myProximity() return nil end
 local function myEnemyFrom() return nil end
 local function computeBestDirection() return nil end
+local function dungeonGateGoal() return nil end
+local function teamLog() end
 local function getFollowTarget() return nil end
 local followEnabled = true
 '''

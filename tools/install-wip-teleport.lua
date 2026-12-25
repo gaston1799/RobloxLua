@@ -34,7 +34,7 @@ local source = [====[--[[
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.40"
+local WIP_VERSION = "0.7.41"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -1856,6 +1856,48 @@ local function armWeaponTouch(pickup)
     end
 end
 
+-- ===== DUNGEON GATE PROGRESSION =====
+-- Each dungeon map (Workspace.DungeonMap.<Map>) is a chain of areas along +Z
+-- separated by gates: Divider_Gate1 and Divider_Gate2 (their GateStreet part
+-- sits at the gate). Walking through the gate triggers the next wave - the HUD
+-- map name is not needed. Returns the world point of the next gate ahead of pos
+-- (slightly past it so the bot walks through it), or nil when no gate is ahead.
+local function dungeonGateGoal(pos)
+    if game.PlaceId == 5712833750 then return nil end
+    local mapFolder = Workspace:FindFirstChild("DungeonMap")
+    if not mapFolder then return nil end
+    local function gateStreetOf(map, nm)
+        local divider = map:FindFirstChild(nm, true)
+        if not divider then return nil end
+        local street = divider:FindFirstChild("GateStreet", true)
+        if street and street:IsA("BasePart") then return street end
+        if divider:IsA("BasePart") then return divider end
+        return nil
+    end
+    local bestMap, bestDist = nil, math.huge
+    for _, map in ipairs(mapFolder:GetChildren()) do
+        local g = gateStreetOf(map, "Divider_Gate1")
+        if g then
+            local d = math.abs(pos.X - g.Position.X)
+            if d < bestDist then bestDist = d; bestMap = map end
+        end
+    end
+    if not bestMap or bestDist > 1500 then return nil end
+    local gates = {}
+    for _, nm in ipairs({ "Divider_Gate1", "Divider_Gate2" }) do
+        local g = gateStreetOf(bestMap, nm)
+        if g then gates[#gates + 1] = g end
+    end
+    table.sort(gates, function(a, b) return a.Position.Z < b.Position.Z end)
+    for _, gate in ipairs(gates) do
+        local gz = gate.Position.Z
+        if gz > pos.Z + 5 then
+            return Vector3.new(pos.X, pos.Y, gz + 14)
+        end
+    end
+    return nil
+end
+
 local function decideGoal(pos, humanoid)
     -- Leaving a dungeon to rejoin a leader that is not in a dungeon: head for the
     -- entrance pad until we are outside the map.
@@ -1894,10 +1936,21 @@ local function decideGoal(pos, humanoid)
     end
 
     -- 4) chase my assigned enemy, preferring a target outside dangerous circles
-    if myEnemyFrom(pos) then
+    local enemy = myEnemyFrom(pos)
+    if enemy then
         local dir, danger = computeBestDirection(pos)
         if dir then
             return { kind = "chase", pos = pos + dir * CFG.walkStep, dir = dir, danger = danger }
+        end
+    end
+
+    -- 4b) no enemy alive: walk through the next dungeon gate to trigger the next
+    -- wave (the gates are real map parts, not the HUD/map name)
+    if not enemy then
+        local gatePos = dungeonGateGoal(pos)
+        if gatePos then
+            teamLog("gate", string.format("to gate (%.0f,%.0f) from (%.0f,%.0f)", gatePos.X, gatePos.Z, pos.X, pos.Z), 2)
+            return { kind = "gate", pos = gatePos }
         end
     end
 
