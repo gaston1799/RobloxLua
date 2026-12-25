@@ -34,7 +34,7 @@ local source = [====[--[[
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.35"
+local WIP_VERSION = "0.7.36"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -87,7 +87,7 @@ local CFG = {
     cameraCloseDistance = 5,  -- targets closer than this pull the camera back out of the body
     cameraCloseBack = 3,      -- studs the camera backs off at point-blank
     skillTopDownHeight = 26,  -- camera height above the target for AoE skill aiming
-    hatchInterval = 1.5,      -- seconds between pet-shop hatches
+    hatchInterval = 2.5,      -- seconds between pet-shop hatches (server rate limits bursts)
     hatchReserve = 0,         -- shards kept back from auto hatch
     clickRange = 5,           -- studs; click enemies within this range
     clickInterval = 0.15,     -- seconds between clicks
@@ -3157,7 +3157,7 @@ function Skill.hatchTick()
         return
     end
     if type(res) == "table" and res.ok then
-        teamLog("hatch", string.format("%s got pet=%s shards=%s", bestEgg, tostring(res.pet), tostring(LocalPlayer:GetAttribute("PetShards"))), 1)
+        teamLog("hatch", string.format("%s got pet=%s shards=%s", bestEgg, tostring(res.pet), tostring(LocalPlayer:GetAttribute("PetShards"))))
         if type(res.pet) == "string" then
             if type(Skill.petOwned) ~= "table" then Skill.petOwned = {} end
             Skill.petOwned[res.pet] = true
