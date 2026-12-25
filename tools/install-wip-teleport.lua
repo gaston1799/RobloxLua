@@ -34,7 +34,7 @@ local source = [====[--[[
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.38"
+local WIP_VERSION = "0.7.39"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -1206,19 +1206,36 @@ local function computeBestDirection(pos)
 
     for zone in pairs(activeZones) do
         if zone and zone.Parent then
-            local away = pos - zone.Position
-            away = Vector3.new(away.X, 0, away.Z)
-            local dist = away.Magnitude
-            local radius = math.max(zone.Size.X, zone.Size.Z) / 2
-            local reach = radius + CFG.dangerMargin
+            if zone:IsA("Part") and zone.Shape == Enum.PartType.Block then
+                -- lane telegraph: avoid sideways (local X), not as a huge circle
+                local okP, lp = pcall(function() return zone.CFrame:PointToObjectSpace(pos) end)
+                if okP and lp then
+                    local hx = zone.Size.X / 2 + CFG.dangerMargin
+                    local hz = zone.Size.Z / 2 + CFG.dangerMargin
+                    local rx, rz = hx - math.abs(lp.X), hz - math.abs(lp.Z)
+                    if rx > 0 and rz > 0 then
+                        inDanger = true
+                        local right = zone.CFrame.RightVector
+                        local sign = lp.X >= 0 and 1 or -1
+                        local weight = math.clamp(math.min(rx, rz) / math.max(hx, hz, 6), 0, 1)
+                        avoid = avoid + Vector3.new(right.X * sign, 0, right.Z * sign) * weight
+                    end
+                end
+            else
+                local away = pos - zone.Position
+                away = Vector3.new(away.X, 0, away.Z)
+                local dist = away.Magnitude
+                local radius = math.max(zone.Size.X, zone.Size.Z) / 2
+                local reach = radius + CFG.dangerMargin
 
-            if dist < reach then
-                inDanger = true
-                local weight = 1 - (dist / reach)
-                if dist > 0.01 then
-                    avoid = avoid + away.Unit * weight
-                else
-                    avoid = avoid + Vector3.new(1, 0, 0) * weight
+                if dist < reach then
+                    inDanger = true
+                    local weight = 1 - (dist / reach)
+                    if dist > 0.01 then
+                        avoid = avoid + away.Unit * weight
+                    else
+                        avoid = avoid + Vector3.new(1, 0, 0) * weight
+                    end
                 end
             end
         else
@@ -1696,6 +1713,64 @@ end
 -- ring dips inside radius + dodgeMargin and would re-trigger the radial dodge).
 -- Returns nil when the path is clear.
 local function getFleeGoal(pos, target)
+    -- lane (Block) blocker: route around the expanded lane rectangle instead of
+    -- stopping (dodge_wait): step out sideways if inside its lateral band, then
+    -- walk to the corner on the target's end of the lane and on to the target.
+    if Dodge and type(Dodge.rectActive) == "table" then
+        local bestRect, bestRectDist
+        local function considerRect(cf, halfX, halfZ)
+            local ok1, a = pcall(function() return cf:PointToObjectSpace(pos) end)
+            local ok2, b = pcall(function() return cf:PointToObjectSpace(target) end)
+            if not (ok1 and ok2 and a and b) then return end
+            local ex, ez = halfX + CFG.dodgeMargin, halfZ + CFG.dodgeMargin
+            local px, pz = b.X - a.X, b.Z - a.Z
+            local t0, t1 = 0, 1
+            local function clip(p, q)
+                if math.abs(p) < 1e-9 then return q >= 0 end
+                local r = q / p
+                if p < 0 then
+                    if r > t1 then return false end
+                    if r > t0 then t0 = r end
+                else
+                    if r < t0 then return false end
+                    if r < t1 then t1 = r end
+                end
+                return true
+            end
+            local hit = clip(-px, a.X + ex) and clip(px, ex - a.X) and clip(-pz, a.Z + ez) and clip(pz, ez - a.Z)
+            if not hit then return end
+            local d = math.abs(a.X) + math.abs(a.Z)
+            if not bestRectDist or d < bestRectDist then
+                bestRectDist = d
+                bestRect = { cf = cf, ex = ex, ez = ez, a = a, b = b }
+            end
+        end
+        for _, info in pairs(Dodge.rectActive) do considerRect(info.cframe, info.halfX, info.halfZ) end
+        for _, g in ipairs(Dodge.rectGhosts) do considerRect(g.cframe, g.halfX, g.halfZ) end
+        if bestRect then
+            local a, b = bestRect.a, bestRect.b
+            local ex, ez = bestRect.ex, bestRect.ez
+            local sideX = a.X >= 0 and 1 or -1
+            if math.abs(a.X) < 1.0 then sideX = b.X >= 0 and 1 or -1 end
+            local sideZ = b.Z >= 0 and 1 or -1
+            local wx, wz
+            if math.abs(a.X) < ex then
+                wx = sideX * (ex + 0.5)
+                wz = a.Z
+            else
+                wx = sideX * (ex + 0.5)
+                wz = sideZ * (ez + 0.5)
+            end
+            local okW, world = pcall(function() return bestRect.cf:PointToWorldSpace(Vector3.new(wx, 0, wz)) end)
+            if okW and world then
+                local ddx, ddz = world.X - pos.X, world.Z - pos.Z
+                if ddx * ddx + ddz * ddz > 1 then
+                    teamLog("lane-detour", string.format("pos=(%.1f,%.1f) wp=(%.1f,%.1f) out=%s", pos.X, pos.Z, world.X, world.Z, tostring(math.abs(a.X) >= ex)), 1)
+                    return { kind = "dodge", pos = Vector3.new(world.X, pos.Y, world.Z) }
+                end
+            end
+        end
+    end
     local ax, az = pos.X, pos.Z
     local dx, dz = target.X - ax, target.Z - az
     local lengthSquared = dx * dx + dz * dz
