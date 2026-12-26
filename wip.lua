@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.84"
+local WIP_VERSION = "0.7.85"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -6073,6 +6073,12 @@ end
 function Fast.probePvp2()
     local lines = {}
     local function add(s) lines[#lines + 1] = tostring(s) end
+    local function flush()
+        if #lines > 0 then
+            sendProbe("pvp2probe", table.concat(lines, "\n"))
+            lines = {}
+        end
+    end
     local env = type(getgenv) == "function" and getgenv() or _G
     local decompileFn = env.decompile or decompile
     local getBytecode = env.getscriptbytecode or getscriptbytecode
@@ -6111,9 +6117,12 @@ function Fast.probePvp2()
     end
     for _, t in ipairs(found) do
         local okF, full = pcall(function() return t.inst:GetFullName() end)
+        add("== " .. t.name .. " [" .. tostring(t.inst.ClassName) .. "] " .. tostring(okF and full or "?") .. " START")
+        flush()
         local src = sourceOf(t.inst)
-        add("== " .. t.name .. " [" .. tostring(t.inst.ClassName) .. "] " .. tostring(okF and full or "?") .. " source=" .. tostring(src and #src or 0))
+        add("== " .. t.name .. " source=" .. tostring(src and #src or 0))
         if src then add(src) end
+        flush()
         task.wait(0.6)
     end
     local pg = LocalPlayer:FindFirstChild("PlayerGui")
@@ -6133,15 +6142,20 @@ function Fast.probePvp2()
         add("  gui total=" .. n)
     end
     for _, gname in ipairs({ "AnimalsGUI", "MorphHints", "PvPProtectionToast", "WingsMenu" }) do
+        flush()
         local g = pg and pg:FindFirstChild(gname)
         add("GUI " .. gname .. ": " .. (g and "found" or "missing"))
         if g then
             dumpGui(g, 140)
+            flush()
             for _, d in ipairs(g:GetDescendants()) do
                 if d:IsA("LuaSourceContainer") then
+                    add("  gui script " .. d.Name .. " [" .. d.ClassName .. "] START")
+                    flush()
                     local src = sourceOf(d)
-                    add("  gui script " .. d.Name .. " [" .. d.ClassName .. "] source=" .. tostring(src and #src or 0))
+                    add("  gui script " .. d.Name .. " source=" .. tostring(src and #src or 0))
                     if src then add(src) end
+                    flush()
                     task.wait(0.5)
                 end
             end
