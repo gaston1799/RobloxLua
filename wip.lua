@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.47"
+local WIP_VERSION = "0.7.48"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -5218,6 +5218,63 @@ local function runGrassProbe()
     sendProbe("grassprobe", table.concat(lines, "\n"))
 end
 
+-- Title probe: title-related scripts/modules (name contains "title"), their
+-- decompiled sources, title-related ReplicatedStorage instances and attributes.
+function Fast.titleProbe()
+    local lines = {}
+    local function add(s) lines[#lines + 1] = s end
+    add("== title probe v" .. WIP_VERSION .. " place=" .. tostring(game.PlaceId))
+    local env = type(getgenv) == "function" and getgenv() or _G
+    local decompileFn = env.decompile or decompile
+    local getBytecode = env.getscriptbytecode or getscriptbytecode
+    add("LocalPlayer Title attr: " .. tostring(LocalPlayer:GetAttribute("Title"))
+        .. " Titles: " .. tostring(LocalPlayer:GetAttribute("Titles"))
+        .. " EquippedTitle: " .. tostring(LocalPlayer:GetAttribute("EquippedTitle")))
+    local okRs, rs = pcall(function() return game:GetService("ReplicatedStorage") end)
+    if okRs and rs then
+        for _, d in ipairs(rs:GetDescendants()) do
+            local okN, nm = pcall(function() return d.Name end)
+            if okN and type(nm) == "string" and string.find(string.lower(nm), "title", 1, true) then
+                local okF, full = pcall(function() return d:GetFullName() end)
+                add("RS " .. tostring(d.ClassName) .. " " .. tostring(okF and full or nm))
+            end
+        end
+    end
+    local targets = {}
+    for _, inst in ipairs(collectGameScripts()) do
+        local okN, nm = pcall(function() return inst:GetFullName() end)
+        if okN and type(nm) == "string" and string.find(string.lower(nm), "title", 1, true) then
+            targets[#targets + 1] = { name = nm, inst = inst }
+            if #targets >= 8 then break end
+        end
+    end
+    add("title scripts: " .. #targets)
+    for _, t in ipairs(targets) do
+        local src = nil
+        if type(getBytecode) == "function" then
+            local okB, bytes = pcall(getBytecode, t.inst)
+            if okB and type(bytes) == "string" and #bytes > 0 and type(decompileFn) == "function" then
+                local okD, text = pcall(decompileFn, bytes)
+                if okD and type(text) == "string" and #text > 0 then src = text end
+            end
+        end
+        if not src and type(decompileFn) == "function" then
+            local okD, text = pcall(decompileFn, t.inst)
+            if okD and type(text) == "string" and #text > 0 then src = text end
+        end
+        add("== " .. t.name .. " source (" .. tostring(src and #src or 0) .. " chars)")
+        if src then
+            local cap = 30000
+            if #src > cap then src = src:sub(1, cap) .. "\n...[truncated]" end
+            add(src)
+        else
+            add("decompile unavailable")
+        end
+        task.wait(1.5)
+    end
+    sendProbe("titleprobe", table.concat(lines, "\n"))
+end
+
 -- Health-drop probe: tells us when damage lands relative to the telegraphs, and
 -- what state the bot was in (speed / walk speed / humanoid state / whether a
 -- lane or a homing circle was on it) so failed dodges can be diagnosed from
@@ -5348,6 +5405,12 @@ task.delay(42, function()
     if lifecycleEnv.WipStop == stopWip and getMyIndex() == 0 then
         local ok, err = pcall(runGrassProbe)
         if not ok then teamLog("probe-error", "grassprobe: " .. tostring(err)) end
+    end
+end)
+task.delay(46, function()
+    if lifecycleEnv.WipStop == stopWip and getMyIndex() == 0 then
+        local ok, err = pcall(Fast.titleProbe)
+        if not ok then teamLog("probe-error", "titleprobe: " .. tostring(err)) end
     end
 end)
 
