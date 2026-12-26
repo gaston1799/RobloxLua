@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.71"
+local WIP_VERSION = "0.7.72"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -957,6 +957,19 @@ local function startCoordination()
                     end
                     local remoteLeader = tonumber(state.roster.leader)
                     local registered = received[LocalPlayer.UserId] ~= nil
+                    -- Restart-dungeon request (panel button / [R] -> POST /restart).
+                    -- Every bot sees the same counter in /state and leaves its dungeon.
+                    local restart = state.restart
+                    if type(restart) == "table" and type(restart.seq) == "number" then
+                        if coordination.restartSeqSeen == nil then
+                            coordination.restartSeqSeen = restart.seq
+                        elseif restart.seq > coordination.restartSeqSeen then
+                            coordination.restartSeqSeen = restart.seq
+                            coordination.restartUntil = os.clock() + 180
+                            teamLog("restart", "dungeon restart seq=" .. tostring(restart.seq) .. " by=" .. tostring(restart.by)
+                                .. " pad=" .. tostring(dungeonEntrancePart and dungeonEntrancePart() ~= nil), 0)
+                        end
+                    end
                     if registered then
                         local char = LocalPlayer.Character
                         local hum = char and char:FindFirstChildOfClass("Humanoid")
@@ -1234,6 +1247,17 @@ local function startCoordination()
                         elseif not autoDungeonEnabled and not testing then
                             coordination.routeJob = nil
                             coordination.routeStatus = nil
+                        end
+                        -- Restart-dungeon request: while pending and not yet back in
+                        -- the lobby, force the leave-dungeon goal (entrance pad).
+                        if coordination.restartUntil then
+                            if os.clock() >= coordination.restartUntil or lobby then
+                                coordination.restartUntil = nil
+                                if lobby then coordination.leaveDungeon = false end
+                            else
+                                coordination.leaveDungeon = true
+                                coordination.routeStatus = "Restart: leaving dungeon"
+                            end
                         end
                     else
                         coordination.ready = false
@@ -2908,6 +2932,27 @@ local function initControls()
         saveSettings()
         updateStatus()
     end)
+    local function requestDungeonRestart()
+        task.spawn(function()
+            local response, err = teamRequest("POST", "/restart", { user_id = tostring(LocalPlayer.UserId) })
+            if response and type(response.seq) == "number" then
+                coordination.restartSeqSeen = response.seq
+                coordination.restartUntil = os.clock() + 180
+                coordination.routeStatus = "Restart: leaving dungeon"
+                teamLog("restart", "restart requested from panel seq=" .. tostring(response.seq), 0)
+            else
+                coordination.routeStatus = "Restart failed: " .. tostring(err)
+            end
+        end)
+    end
+    local restartButton = Instance.new("TextButton")
+    restartButton.Size = UDim2.new(0, 190, 0, 25)
+    restartButton.Position = UDim2.new(0, 198, 0, 81)
+    restartButton.Text = "[R] Restart dungeon"
+    restartButton.TextColor3 = Color3.new(1, 1, 1)
+    restartButton.BackgroundColor3 = Color3.fromRGB(140, 90, 30)
+    restartButton.Parent = panel
+    restartButton.MouseButton1Click:Connect(requestDungeonRestart)
     updateStatus()
 
     if inputConnection then inputConnection:Disconnect() end
@@ -2948,6 +2993,10 @@ local function initControls()
         end
         if input.KeyCode == Enum.KeyCode.N then
             requestRosterJoin()
+            return
+        end
+        if input.KeyCode == Enum.KeyCode.R then
+            requestDungeonRestart()
             return
         end
         if input.KeyCode == Enum.KeyCode.I then

@@ -21,6 +21,8 @@ private_lists = {}  # (place, user id) -> complete, temporary list; never contai
 PRIVATE_LIST_TTL = 660
 logs = []  # recent diagnostic log entries from the bots (bounded ring buffer)
 log_seq = 0
+restart_seq = 0
+restart = {"seq": 0, "at": None, "by": None}  # broadcast restart-dungeon requests
 LOG_LIMIT = 20000
 LOG_TEXT_LIMIT = 8000
 
@@ -141,10 +143,10 @@ class Handler(BaseHTTPRequestHandler):
                 uid in live and live[uid]["ready"] and live[uid]["place"] == leader["place"]
                 and live[uid]["job"] == leader["job"] for uid in roster["members"]))
             all_present = bool(leader and leader["ready"] and roster["members"] and all(uid in live and live[uid]["ready"] for uid in roster["members"]))
-            self.reply(200, {"roster": roster, "leader_location": leader, "presence": live, "all_ready": ready, "all_present": all_present})
+            self.reply(200, {"roster": roster, "leader_location": leader, "presence": live, "all_ready": ready, "all_present": all_present, "restart": dict(restart)})
 
     def do_POST(self):
-        global roster, log_seq
+        global roster, log_seq, restart_seq
         if not self.authorized():
             return self.reply(401, {"error": "unauthorized"})
         try:
@@ -226,6 +228,20 @@ class Handler(BaseHTTPRequestHandler):
                     logs.append({"seq": log_seq, "at": round(time.time(), 3), "user": uid, "tag": tag, "text": text})
                     if len(logs) > LOG_LIMIT:
                         del logs[:-LOG_LIMIT]
+                elif self.path == "/restart":
+                    uid = str(data.get("user_id", ""))
+                    if uid not in roster["members"]:
+                        raise ValueError("invalid account")
+                    restart_seq += 1
+                    restart["seq"] = restart_seq
+                    restart["at"] = round(time.time(), 3)
+                    restart["by"] = uid
+                    log_seq += 1
+                    logs.append({"seq": log_seq, "at": restart["at"], "user": uid, "tag": "restart",
+                                 "text": "restart dungeon requested seq=" + str(restart_seq)})
+                    if len(logs) > LOG_LIMIT:
+                        del logs[:-LOG_LIMIT]
+                    return self.reply(200, {"ok": True, "seq": restart_seq})
                 elif self.path == "/heartbeat":
                     uid = str(data.get("user_id", ""))
                     place, job, ready = data.get("place"), data.get("job"), data.get("ready")
