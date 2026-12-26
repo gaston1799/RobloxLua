@@ -34,7 +34,7 @@ local source = [====[--[[
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.85"
+local WIP_VERSION = "0.7.86"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -6188,6 +6188,143 @@ function Fast.probePvp2()
     sendProbe("pvp2probe", table.concat(lines, "\n"))
 end
 
+-- Clan / animal-skin selection probe: SkinButton attributes (SkinKind,
+-- SkinFolder, SkinModel -> Events.SkinButtonRequest), ClanShared modules
+-- (ClanConfig etc.), ClanClient keyword excerpts (war/pvp/team), and the
+-- Workspace clan boards/signs texts.
+function Fast.probeClan()
+    local lines = {}
+    local function add(s) lines[#lines + 1] = tostring(s) end
+    local function flush()
+        if #lines > 0 then
+            sendProbe("clanprobe", table.concat(lines, "\n"))
+            lines = {}
+        end
+    end
+    local env = type(getgenv) == "function" and getgenv() or _G
+    local decompileFn = env.decompile or decompile
+    local getBytecode = env.getscriptbytecode or getscriptbytecode
+    local function sourceOf(inst, cap)
+        local src = nil
+        if type(getBytecode) == "function" then
+            local okB, bytes = pcall(getBytecode, inst)
+            if okB and type(bytes) == "string" and #bytes > 0 and type(decompileFn) == "function" then
+                local okD, text = pcall(decompileFn, bytes)
+                if okD and type(text) == "string" and #text > 0 then src = text end
+            end
+        end
+        if not src and type(decompileFn) == "function" then
+            local okD, text = pcall(decompileFn, inst)
+            if okD and type(text) == "string" and #text > 0 then src = text end
+        end
+        cap = cap or 12000
+        if src and #src > cap then src = src:sub(1, cap) .. "\n...[truncated]" end
+        return src
+    end
+    add("== clan/skin probe v" .. WIP_VERSION .. " place=" .. tostring(game.PlaceId))
+    local pg = LocalPlayer:FindFirstChild("PlayerGui")
+    if pg then
+        local n = 0
+        for _, d in ipairs(pg:GetDescendants()) do
+            if d:IsA("GuiButton") and d:GetAttribute("SkinKind") ~= nil then
+                n = n + 1
+                if n <= 90 then
+                    local okF, full = pcall(function() return d:GetFullName() end)
+                    add(string.format("skinbtn %s kind=%s folder=%s model=%s lockedItem=%s price=%s", tostring(okF and full or d.Name),
+                        tostring(d:GetAttribute("SkinKind")), tostring(d:GetAttribute("SkinFolder")), tostring(d:GetAttribute("SkinModel")),
+                        tostring(d:GetAttribute("LockedItem")), tostring(d:GetAttribute("LockedPrice"))))
+                end
+            end
+        end
+        add("skin buttons total=" .. n)
+    end
+    local char = LocalPlayer.Character
+    if char then
+        local hm = char:FindFirstChild("hasMorph")
+        local hu = char:FindFirstChild("Human")
+        add("char hasMorph=" .. tostring(hm and hm.Value) .. " Human=" .. tostring(hu and hu.Value))
+    end
+    flush()
+    local okRs, rs = pcall(function() return game:GetService("ReplicatedStorage") end)
+    if okRs and rs then
+        local cs = rs:FindFirstChild("ClanShared")
+        add("ClanShared: " .. (cs and "found" or "missing"))
+        if cs then
+            for _, c in ipairs(cs:GetChildren()) do add("  " .. c.Name .. " [" .. c.ClassName .. "]") end
+            flush()
+            local remotes = cs:FindFirstChild("Remotes")
+            if remotes then
+                for _, c in ipairs(remotes:GetChildren()) do add("  remote " .. c.Name .. " [" .. c.ClassName .. "]") end
+                flush()
+            end
+            for _, c in ipairs(cs:GetChildren()) do
+                if c:IsA("ModuleScript") and c.Name ~= "ClanRules" then
+                    add("== " .. c.Name .. " START")
+                    flush()
+                    local src = sourceOf(c, 16000)
+                    add("== " .. c.Name .. " source=" .. tostring(src and #src or 0))
+                    if src then add(src) end
+                    flush()
+                    task.wait(0.5)
+                end
+            end
+        end
+        local ev = rs:FindFirstChild("Events")
+        if ev then
+            for _, c in ipairs(ev:GetChildren()) do add("event " .. c.Name .. " [" .. c.ClassName .. "]") end
+            flush()
+        end
+    end
+    local okAll, allScripts = pcall(collectGameScripts)
+    local scripts = (okAll and type(allScripts) == "table") and allScripts or {}
+    for _, inst in ipairs(scripts) do
+        local okN, nm = pcall(function() return inst.Name end)
+        if okN and nm == "ClanClient" then
+            add("== ClanClient keyword excerpts START")
+            flush()
+            local src = sourceOf(inst, 60000)
+            add("== ClanClient full=" .. tostring(src and #src or 0))
+            if src then
+                local out = {}
+                for line in string.gmatch(src, "[^\n]+") do out[#out + 1] = line end
+                local kw = { "war", "War", "pvp", "PvP", "attack", "Attack", "enemy", "Enemy", "truce", "ally", "Ally", "team", "Team" }
+                local marks, hits = {}, {}
+                for i, line in ipairs(out) do
+                    for _, k in ipairs(kw) do
+                        if string.find(line, k, 1, true) then marks[i] = true break end
+                    end
+                end
+                for i in pairs(marks) do
+                    for j = math.max(1, i - 2), math.min(#out, i + 2) do hits[j] = true end
+                end
+                local buf = {}
+                for i = 1, #out do if hits[i] then buf[#buf + 1] = i .. ": " .. out[i] end end
+                add(string.sub(table.concat(buf, "\n"), 1, 14000))
+            end
+            flush()
+            break
+        end
+    end
+    for _, nm in ipairs({ "ClanLeaderboardBoard", "ClanRewardsSign" }) do
+        local m = Workspace:FindFirstChild(nm)
+        add("ws " .. nm .. ": " .. (m and "found" or "missing"))
+        if m then
+            local cnt = 0
+            for _, d in ipairs(m:GetDescendants()) do
+                if d:IsA("TextLabel") or d:IsA("TextButton") or d:IsA("SurfaceGui") or d:IsA("BillboardGui") then
+                    cnt = cnt + 1
+                    if cnt <= 30 then
+                        local txt = ""
+                        if d:IsA("TextLabel") or d:IsA("TextButton") then txt = " text=" .. string.sub(tostring(d.Text):gsub("\n", " "), 1, 120) end
+                        add("  " .. d:GetFullName() .. " [" .. d.ClassName .. "]" .. txt)
+                    end
+                end
+            end
+        end
+    end
+    flush()
+end
+
 -- Title probe: title-related scripts/modules (name contains "title"), their
 -- decompiled sources, title-related ReplicatedStorage instances and attributes.
 function Fast.titleProbe()
@@ -6502,6 +6639,12 @@ task.delay(62, function()
     if lifecycleEnv.WipStop == stopWip and getMyIndex() == 0 then
         local ok, err = pcall(Fast.probePvp2)
         if not ok then teamLog("probe-error", "pvp2probe: " .. tostring(err)) end
+    end
+end)
+task.delay(68, function()
+    if lifecycleEnv.WipStop == stopWip and getMyIndex() == 0 then
+        local ok, err = pcall(Fast.probeClan)
+        if not ok then teamLog("probe-error", "clanprobe: " .. tostring(err)) end
     end
 end)
 
