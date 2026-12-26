@@ -34,7 +34,7 @@ local source = [====[--[[
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.105"
+local WIP_VERSION = "0.7.106"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -7607,14 +7607,9 @@ task.delay(56, function()
         if not ok then teamLog("probe-error", "mainlandprobe: " .. tostring(err)) end
     end
 end)
--- PvP probes (pvp2/clan/clan2/pvp3/skins/pvp4/variants/sprint) are disabled:
--- they decompile scripts and morph the character; PvP mode now picks the morph.
-task.delay(44, function()
-    if lifecycleEnv.WipStop == stopWip and getMyIndex() == 0 then
-        local ok, err = pcall(Fast.probeAnimalAtk)
-        if not ok then teamLog("probe-error", "animalatkprobe: " .. tostring(err)) end
-    end
-end)
+-- PvP probes (pvp2/clan/clan2/pvp3/skins/pvp4/variants/sprint/animalatk) are
+-- disabled: they decompile scripts and morph the character; PvP mode now picks
+-- the morph. (probeAnimalAtk is kept in the file for ad-hoc use.)
 
 -- auto hatch loop: spends PetShards on pet eggs in the lobby (see Skill.hatchTick)
 task.spawn(function()
