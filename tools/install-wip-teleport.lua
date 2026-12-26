@@ -34,7 +34,7 @@ local source = [====[--[[
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.93"
+local WIP_VERSION = "0.7.94"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -298,7 +298,8 @@ local function scanEnemies()
     if Fast.enemyCache and now - Fast.enemyCacheAt < 0.08 then return Fast.enemyCache end
     local folder = Workspace:FindFirstChild(CFG.npcFolder)
     local list = {}
-    if folder then
+    -- PvP mode in the main place targets players only: skip the NPC folder there
+    if folder and not (CFG.pvpEnabled and game.PlaceId == 5712833750) then
         for _, child in ipairs(folder:GetChildren()) do
             local hum = getHumanoid(child)
             if hum then
