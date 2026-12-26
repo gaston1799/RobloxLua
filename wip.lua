@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.46"
+local WIP_VERSION = "0.7.47"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -5145,6 +5145,79 @@ local function runGateProbe()
     sendProbe("gateprobe", table.concat(lines, "\n"))
 end
 
+-- Grass probe: PetGrass patches in the main world (Center/Radii/Biome/Yaw from
+-- ReplicatedStorage.PetGrass.Patches), LocalPlayer encounter attributes, and the
+-- PetEncounterClient source (the wild-pet encounter client).
+local function runGrassProbe()
+    local lines = {}
+    local function add(s) lines[#lines + 1] = s end
+    add("== grass probe v" .. WIP_VERSION .. " place=" .. tostring(game.PlaceId))
+    local okRs, rs = pcall(function() return game:GetService("ReplicatedStorage") end)
+    if not okRs or not rs then
+        sendProbe("grassprobe", table.concat(lines, "\n"))
+        return
+    end
+    local pg = rs:FindFirstChild("PetGrass")
+    add("PetGrass: " .. (pg and "found" or "missing"))
+    if pg then
+        for _, d in ipairs(pg:GetChildren()) do
+            add("  " .. tostring(d.ClassName) .. " " .. tostring(d.Name))
+        end
+        local patches = pg:FindFirstChild("Patches")
+        local char = LocalPlayer.Character
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        local px, pz = 0, 0
+        if root then px, pz = root.Position.X, root.Position.Z end
+        if patches then
+            add("Patches children: " .. tostring(#patches:GetChildren()))
+            local n = 0
+            for _, p in ipairs(patches:GetChildren()) do
+                n = n + 1
+                if n <= 40 then
+                    local c = p:GetAttribute("Center")
+                    local r = p:GetAttribute("Radii")
+                    local b = p:GetAttribute("Biome")
+                    local val = nil
+                    if p:IsA("StringValue") then val = p.Value end
+                    local tufts = 0
+                    if type(val) == "string" then
+                        for _ in string.gmatch(val, "[^\n]+") do tufts = tufts + 1 end
+                    end
+                    local dist = ""
+                    if typeof(c) == "Vector3" then
+                        dist = string.format(" dist=%.0f", math.sqrt((c.X - px) ^ 2 + (c.Z - pz) ^ 2))
+                    end
+                    add(string.format("%s [%s] biome=%s center=%s radii=%s yaw=%s tufts=%d%s",
+                        tostring(p.Name), tostring(p.ClassName), tostring(b), tostring(c), tostring(r),
+                        tostring(p:GetAttribute("Yaw")), tufts, dist))
+                end
+            end
+            add("Patches listed: " .. n)
+        end
+    end
+    add("LocalPlayer attrs: PetEncounter=" .. tostring(LocalPlayer:GetAttribute("PetEncounter"))
+        .. " GrassQuality=" .. tostring(LocalPlayer:GetAttribute("GrassQuality"))
+        .. " Pet=" .. tostring(LocalPlayer:GetAttribute("Pet")))
+    local ps = LocalPlayer and LocalPlayer:FindFirstChild("PlayerScripts")
+    local enc = nil
+    if ps then
+        for _, d in ipairs(ps:GetDescendants()) do
+            local okN, nm = pcall(function() return d.Name end)
+            if okN and nm == "PetEncounterClient" then enc = d; break end
+        end
+    end
+    if enc then
+        local env = type(getgenv) == "function" and getgenv() or _G
+        local decompileFn = env.decompile or decompile
+        local okD, text = pcall(function() return decompileFn(enc) end)
+        if okD and type(text) == "string" and #text > 0 then
+            add("== PetEncounterClient source " .. tostring(#text) .. " chars")
+            add(string.sub(text, 24000, 90000))
+        end
+    end
+    sendProbe("grassprobe", table.concat(lines, "\n"))
+end
+
 -- Health-drop probe: tells us when damage lands relative to the telegraphs, and
 -- what state the bot was in (speed / walk speed / humanoid state / whether a
 -- lane or a homing circle was on it) so failed dodges can be diagnosed from
@@ -5269,6 +5342,12 @@ task.delay(38, function()
     if lifecycleEnv.WipStop == stopWip and getMyIndex() == 0 then
         local ok, err = pcall(runGateProbe)
         if not ok then teamLog("probe-error", "gateprobe: " .. tostring(err)) end
+    end
+end)
+task.delay(42, function()
+    if lifecycleEnv.WipStop == stopWip and getMyIndex() == 0 then
+        local ok, err = pcall(runGrassProbe)
+        if not ok then teamLog("probe-error", "grassprobe: " .. tostring(err)) end
     end
 end)
 
