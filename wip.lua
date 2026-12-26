@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.99"
+local WIP_VERSION = "0.7.100"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -998,6 +998,24 @@ function Fast.pvpSetClanPvp(on)
         if Fast.log then Fast.log("pvp", "SetPvP on=" .. tostring(on == true) .. " -> " .. msg, 0) end
     end)
 end
+-- Sprint via LeftShift (VK 0x10): measured WalkSpeed sprint states:
+-- human 16->30, giraffe 25->50, eagle 16->42, penguin 16->32 (all sprint values
+-- are > 25, non-sprint <= 25). Toggle once when not sprinting.
+function Fast.pvpSprint(humanoid)
+    local ws = humanoid and humanoid.WalkSpeed or 0
+    if ws <= 0 or ws > 25 then return end
+    local now = os.clock()
+    if Fast.sprintAt and now - Fast.sprintAt < 2 then return end
+    Fast.sprintAt = now
+    if type(keypress) == "function" then
+        pcall(keypress, 0x10)
+        task.spawn(function()
+            task.wait(0.08)
+            if type(keyrelease) == "function" then pcall(keyrelease, 0x10) end
+        end)
+    end
+end
+
 function Fast.pvpPick()
     if game.PlaceId ~= 5712833750 or not CFG.pvpEnabled then return nil end
     local want = CFG.pvpTargetName or ""
@@ -4691,6 +4709,11 @@ local function step(dt)
     -- team or dungeon wait would otherwise hold the character in place.
     local emergencyDodge = botEnabled and root and humanoid and humanoid.Health > 0
         and getDodgeGoal(root.Position) or nil
+
+    -- PvP: keep the LeftShift sprint on while chasing the target
+    if CFG.pvpEnabled and game.PlaceId == 5712833750 and humanoid and humanoid.Health > 0 and not emergencyDodge then
+        Fast.pvpSprint(humanoid)
+    end
 
     -- Hatch gate BEFORE the wait-for-team pause: a bot waiting for the team
     -- must still walk to the Pet Shop and spend its PetShards (hatchPending).
