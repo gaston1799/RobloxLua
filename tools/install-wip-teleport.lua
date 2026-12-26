@@ -34,7 +34,7 @@ local source = [====[--[[
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.79"
+local WIP_VERSION = "0.7.80"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -1103,8 +1103,12 @@ local function startCoordination()
                         end
                         local lobby = game.PlaceId == 5712833750 and dungeonEntrancePart and isOutsideDungeon
                             and isOutsideDungeon(char and char:FindFirstChild("HumanoidRootPart"), dungeonEntrancePart())
+                        -- ready position / queue gate: in the main place a bot is
+                        -- only "ready" once it has spent its PetShards (no affordable
+                        -- egg left) or owns the desired pet (Fast.hatchPending=false)
+                        local hatchReady = not (game.PlaceId == 5712833750 and Fast.hatchPending ~= false)
                         local heartbeat, hbErr = teamRequest("POST", "/heartbeat", {
-                            user_id = tostring(LocalPlayer.UserId), place = game.PlaceId, job = game.JobId, ready = not not loaded,
+                            user_id = tostring(LocalPlayer.UserId), place = game.PlaceId, job = game.JobId, ready = (not not loaded) and hatchReady,
                             debug = { bot = botEnabled, follow = followEnabled, phase = coordination.phase or "starting",
                                 allowPublic = usePublicEnabled, deniedServer = coordination.deniedServer, publicJob = coordination.publicJob,
                                 privateTest = privateTestEnabled, launchPrivate = coordination.launchPrivate,
@@ -4032,9 +4036,12 @@ function Skill.hatchTick()
     local okRs, rs = pcall(function() return game:GetService("ReplicatedStorage") end)
     local shop = okRs and rs and rs:FindFirstChild("PetShop") or nil
     local hatch = shop and shop:FindFirstChild("Hatch") or nil
-    if not hatch then return end
+    if not hatch then Fast.hatchPending = false return end
     local q = Skill.pets()
-    if not q or type(Skill.petList) ~= "table" or type(Skill.petDefs) ~= "table" or type(Skill.petDefs.EGGS) ~= "table" then return end
+    if not q or type(Skill.petList) ~= "table" or type(Skill.petDefs) ~= "table" or type(Skill.petDefs.EGGS) ~= "table" then
+        Fast.hatchPending = false
+        return
+    end
     Skill.refreshPets()
     local owned = type(Skill.petOwned) == "table" and Skill.petOwned or {}
     local pets = Skill.petList
@@ -4071,25 +4078,34 @@ function Skill.hatchTick()
             end
         end
     end
-    if not bestEgg then return end
+    if not bestEgg then
+        -- nothing affordable / no unowned pet better than what we own (the
+        -- desired item is already ours): the bot may report ready for the dungeon
+        if Fast.hatchPending ~= false then
+            teamLog("hatch", string.format("done: shards=%d nothing affordable or better left", shards), 5)
+        end
+        Fast.hatchPending = false
+        return
+    end
+    Fast.hatchPending = true
     if now - (Skill.hatchLogAt or 0) >= 5 then
         Skill.hatchLogAt = now
         teamLog("hatch", string.format("hatching %s shards=%d bestRank=%d", bestEgg, shards, bestRank), 5)
     end
     local ok, res = pcall(function() return hatch:InvokeServer(bestEgg) end)
     if not ok then
-        teamLog("hatch", bestEgg .. " invoke error: " .. tostring(res), 2)
+        teamLog("hatchres", bestEgg .. " invoke error: " .. tostring(res), 1)
         Skill.hatchAt = now + 8
         return
     end
     if type(res) == "table" and res.ok then
-        teamLog("hatch", string.format("%s got pet=%s shards=%s", bestEgg, tostring(res.pet), tostring(LocalPlayer:GetAttribute("PetShards"))))
+        teamLog("hatchres", string.format("%s got pet=%s shards=%s", bestEgg, tostring(res.pet), tostring(LocalPlayer:GetAttribute("PetShards"))))
         if type(res.pet) == "string" then
             if type(Skill.petOwned) ~= "table" then Skill.petOwned = {} end
             Skill.petOwned[res.pet] = true
         end
     else
-        teamLog("hatch", bestEgg .. " rejected: " .. (type(res) == "table" and tostring(res.err) or tostring(res)), 2)
+        teamLog("hatchres", bestEgg .. " rejected: " .. (type(res) == "table" and tostring(res.err) or tostring(res)), 1)
         Skill.hatchAt = now + 8
     end
     Skill.petAt = 0
