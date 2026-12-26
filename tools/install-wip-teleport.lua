@@ -34,7 +34,7 @@ local source = [====[--[[
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.90"
+local WIP_VERSION = "0.7.91"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -6601,6 +6601,112 @@ function Fast.probeSkins()
     end
 end
 
+-- PvP probe 4: players' ClanId/ClanRole/ClanPvP + CanDamage(me, other) +
+-- IsProtected(other), SafeZonePart tagged parts, and the animal morph test: fire
+-- Events.SpawnEvent:FireServer(folder, model, anim) for Giraffe / Eagle /
+-- Penguin and log Humanoid WalkSpeed/JumpPower/JumpHeight + hasMorph/Human each
+-- time, then restore the human form via Events.SkinButtonRequest("Human").
+function Fast.probePvp4()
+    local lines = {}
+    local function add(s) lines[#lines + 1] = tostring(s) end
+    local function flush()
+        if #lines > 0 then
+            sendProbe("pvp4probe", table.concat(lines, "\n"))
+            lines = {}
+        end
+    end
+    add("== pvp4 probe v" .. WIP_VERSION .. " place=" .. tostring(game.PlaceId))
+    local okRs, rs = pcall(function() return game:GetService("ReplicatedStorage") end)
+    for _, pl in ipairs(Players:GetPlayers()) do
+        local ls = pl:FindFirstChild("leaderstats")
+        local lv = ls and ls:FindFirstChild("Level")
+        local pc = pl.Character
+        local hum = pc and pc:FindFirstChildOfClass("Humanoid")
+        add(string.format("player %s uid=%d lvl=%s hp=%s/%s clan=%s role=%s clanpvp=%s", pl.Name, pl.UserId,
+            tostring(lv and lv.Value), tostring(hum and hum.Health), tostring(hum and hum.MaxHealth),
+            tostring(pl:GetAttribute("ClanId")), tostring(pl:GetAttribute("ClanRole")), tostring(pl:GetAttribute("ClanPvP"))))
+    end
+    if okRs and rs then
+        local cs = rs:FindFirstChild("ClanShared")
+        local cr = cs and cs:FindFirstChild("ClanRules")
+        if cr then
+            local okC, mod = pcall(require, cr)
+            if okC and type(mod) == "table" then
+                for _, pl in ipairs(Players:GetPlayers()) do
+                    if pl ~= LocalPlayer then
+                        local okD, v = pcall(mod.CanDamage, LocalPlayer, pl)
+                        add("CanDamage(me," .. pl.Name .. ")=" .. tostring(okD and v or ("err " .. tostring(v))))
+                    end
+                end
+            end
+        end
+        local sz = rs:FindFirstChild("SafeZoneCheck")
+        if sz then
+            local okM, zmod = pcall(require, sz)
+            if okM and type(zmod) == "table" and type(zmod.IsProtected) == "function" then
+                for _, pl in ipairs(Players:GetPlayers()) do
+                    local pc = pl.Character
+                    if pc then
+                        local okP, v = pcall(zmod.IsProtected, pc)
+                        add("IsProtected(" .. pl.Name .. ")=" .. tostring(okP and v or ("err " .. tostring(v))))
+                    end
+                end
+            end
+        end
+    end
+    local okCS, CS = pcall(function() return game:GetService("CollectionService") end)
+    if okCS and CS then
+        local tagged = CS:GetTagged("SafeZonePart")
+        add("SafeZonePart tagged: " .. #tagged)
+        for i, p in ipairs(tagged) do
+            if i <= 20 then
+                if p:IsA("BasePart") then
+                    add(string.format("  %s pos=(%.0f,%.0f,%.0f) size=(%.0f,%.0f,%.0f) rot=(%.0f,%.0f,%.0f)", p:GetFullName(),
+                        p.Position.X, p.Position.Y, p.Position.Z, p.Size.X, p.Size.Y, p.Size.Z, p.Orientation.X, p.Orientation.Y, p.Orientation.Z))
+                else
+                    add("  " .. p:GetFullName() .. " [" .. p.ClassName .. "]")
+                end
+            end
+        end
+    end
+    local function stats(tag)
+        local char = LocalPlayer.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        local hm = char and char:FindFirstChild("hasMorph")
+        local hu = char and char:FindFirstChild("Human")
+        add(string.format("[%s] WalkSpeed=%s JumpPower=%s JumpHeight=%s hasMorph=%s Human=%s char=%s", tag,
+            tostring(hum and hum.WalkSpeed), tostring(hum and hum.JumpPower), tostring(hum and hum.JumpHeight),
+            tostring(hm and hm.Value), tostring(hu and hu.Value), char and char.Name or "nil"))
+    end
+    stats("before")
+    flush()
+    local ev = okRs and rs and rs:FindFirstChild("Events")
+    local spawn = ev and ev:FindFirstChild("SpawnEvent")
+    local sbr = ev and ev:FindFirstChild("SkinButtonRequest")
+    if spawn then
+        for _, t in ipairs({ { "giraffe", "giraffe1", "giraffeAnim" }, { "eagle", "eagle1", "eagleAnim" }, { "penguin", "normal_penguin", "penguinAnim" } }) do
+            add("== morph try " .. t[1])
+            local okS, errS = pcall(function() spawn:FireServer(t[1], t[2], t[3]) end)
+            add("FireServer " .. t[1] .. ": " .. tostring(okS and "sent" or errS))
+            task.wait(2.5)
+            stats(t[1])
+            flush()
+            task.wait(0.5)
+        end
+        add("== restore human via SkinButtonRequest")
+        if sbr then
+            local okI, res = pcall(function() return sbr:InvokeServer("Human", nil, nil) end)
+            add("SkinButtonRequest Human -> " .. tostring(okI and res or res))
+            task.wait(2)
+            stats("after-human")
+        end
+        flush()
+    else
+        add("SpawnEvent not found")
+        flush()
+    end
+end
+
 -- Title probe: title-related scripts/modules (name contains "title"), their
 -- decompiled sources, title-related ReplicatedStorage instances and attributes.
 function Fast.titleProbe()
@@ -6939,6 +7045,12 @@ task.delay(86, function()
     if lifecycleEnv.WipStop == stopWip and getMyIndex() == 0 then
         local ok, err = pcall(Fast.probeSkins)
         if not ok then teamLog("probe-error", "skinsprobe: " .. tostring(err)) end
+    end
+end)
+task.delay(94, function()
+    if lifecycleEnv.WipStop == stopWip and getMyIndex() == 0 then
+        local ok, err = pcall(Fast.probePvp4)
+        if not ok then teamLog("probe-error", "pvp4probe: " .. tostring(err)) end
     end
 end)
 
