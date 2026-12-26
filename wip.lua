@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.63"
+local WIP_VERSION = "0.7.64"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -501,10 +501,9 @@ function Fast.expWatch()
     if not log then return end
     local pg = LocalPlayer:FindFirstChild("PlayerGui")
     local hp = pg and pg:FindFirstChild("HPBarGui")
-    local expFrame = hp and hp:FindFirstChild("expFrame")
     local parts = {}
-    if expFrame then
-        local ok, desc = pcall(function() return expFrame:GetDescendants() end)
+    if hp then
+        local ok, desc = pcall(function() return hp:GetDescendants() end)
         if ok and type(desc) == "table" then
             for _, d in ipairs(desc) do
                 if d:IsA("TextLabel") or d:IsA("TextButton") then
@@ -514,8 +513,11 @@ function Fast.expWatch()
         end
     end
     local ls = LocalPlayer:FindFirstChild("leaderstats")
-    local lv = ls and ls:FindFirstChild("Level")
-    parts[#parts + 1] = "Level=" .. tostring(lv and lv.Value)
+    if ls then
+        for _, v in ipairs(ls:GetChildren()) do
+            parts[#parts + 1] = "ls." .. tostring(v.Name) .. "=" .. tostring(v.Value)
+        end
+    end
     parts[#parts + 1] = "ExpAttr=" .. tostring(LocalPlayer:GetAttribute("Exp")) .. "/" .. tostring(LocalPlayer:GetAttribute("Experience"))
     local sig = table.concat(parts, " | ")
     if sig == Fast.expSig then return end
