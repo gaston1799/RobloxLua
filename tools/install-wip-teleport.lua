@@ -34,7 +34,7 @@ local source = [====[--[[
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.48"
+local WIP_VERSION = "0.7.49"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -89,6 +89,7 @@ local CFG = {
     skillTopDownHeight = 26,  -- camera height above the target for AoE skill aiming
     hatchInterval = 2.5,      -- seconds between pet-shop hatches (server rate limits bursts)
     hatchReserve = 0,         -- shards kept back from auto hatch
+    leaderOutGrace = 15,      -- seconds the leader must be outside the dungeon before non-leaders leave/rejoin
     clickRange = 5,           -- studs; click enemies within this range
     clickInterval = 0.15,     -- seconds between clicks
     dodgeMargin = 3,          -- extra studs beyond a hazard radius/edge to keep
@@ -901,7 +902,18 @@ local function startCoordination()
                             -- In a dungeon (not in the lobby). If the leader is not in a dungeon,
                             -- leave the dungeon and rejoin the leader instead of staying here.
                             local leaderInDungeon = leader ~= nil and leader.debug ~= nil and leader.debug.inDungeon == true
-                            if LocalPlayer.UserId ~= remoteLeader and leader and not leaderInDungeon and loaded and heartbeat then
+                            -- grace: the other bots often enter the dungeon a few seconds
+                            -- before the leader's heartbeat says inDungeon=true; do not
+                            -- bounce back to the lobby for that. Only leave/rejoin when the
+                            -- leader has been outside the dungeon continuously for a while.
+                            if leader and not leaderInDungeon then
+                                coordination.leaderOutSince = coordination.leaderOutSince or os.clock()
+                            else
+                                coordination.leaderOutSince = nil
+                            end
+                            local leaderOutLongEnough = coordination.leaderOutSince ~= nil
+                                and os.clock() - coordination.leaderOutSince >= (CFG.leaderOutGrace or 15)
+                            if LocalPlayer.UserId ~= remoteLeader and leader and not leaderInDungeon and leaderOutLongEnough and loaded and heartbeat then
                                 if leader.place ~= game.PlaceId or leader.job ~= game.JobId then
                                     coordination.leaveDungeon = true
                                     coordination.routeStatus = "Leader is not in the dungeon; rejoining leader"
