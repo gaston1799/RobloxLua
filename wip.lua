@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.80"
+local WIP_VERSION = "0.7.81"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -4105,7 +4105,7 @@ function Skill.hatchTick()
         end
     else
         teamLog("hatchres", bestEgg .. " rejected: " .. (type(res) == "table" and tostring(res.err) or tostring(res)), 1)
-        Skill.hatchAt = now + 8
+        Skill.hatchAt = now + 3
     end
     Skill.petAt = 0
     Skill.petTryAt = 0
@@ -4534,6 +4534,42 @@ local function step(dt)
     end
 
     local pad = dungeonEntrancePart()
+    -- Hatch gate: in the main place, while PetShards can still be spent
+    -- (Fast.hatchPending), walk to the Pet Shop first. The server rejects
+    -- PetShop.Hatch with "Go to the Pet Shop to hatch eggs." when far away.
+    if game.PlaceId == 5712833750 and origin and humanoid and not emergencyDodge and Fast.hatchPending then
+        local shop = Workspace:FindFirstChild("PetShop")
+        local spot = nil
+        if shop then
+            for _, name in ipairs({ "Pedestal", "RobotPedestal" }) do
+                local ped = shop:FindFirstChild(name)
+                local prompt = ped and ped:FindFirstChild("ShopPrompt")
+                local part = prompt and prompt.Parent
+                if part and part:IsA("BasePart") then spot = part.Position break end
+                if ped and ped:IsA("BasePart") then spot = ped.Position break end
+            end
+        end
+        if spot then
+            local hx, hz = spot.X - root.Position.X, spot.Z - root.Position.Z
+            if math.sqrt(hx * hx + hz * hz) > 8 then
+                coordination.phase = "pet shop"
+                hideArrow()
+                currentGoal = nil
+                movementPaused = false
+                humanoid:MoveTo(spot)
+            else
+                coordination.phase = "hatching"
+                pauseMovement(humanoid, root)
+            end
+            coordination.dungeonStatus = "Hatching: spending PetShards"
+            espAccum = espAccum + dt
+            if espAccum >= CFG.espInterval then
+                espAccum = 0
+                updateMapLabel()
+            end
+            return
+        end
+    end
     if origin and humanoid and not emergencyDodge and isOutsideDungeon(root, pad) then
         coordination.phase = autoDungeonEnabled and "dungeon entrance" or "unknown map; dungeon off"
         moveToDungeonPad(root, humanoid, pad, dt)
