@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.45"
+local WIP_VERSION = "0.7.46"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -308,6 +308,97 @@ local function getEnemyPos(e)
     local rp = e.humanoid and e.humanoid.RootPart
     if rp then return rp.Position end
     return getPos(e.model)
+end
+
+-- Focus-fire order shared by every client (same enemy list + HP values):
+-- lowest HP% first, then lowest HP, then model name, then nearest to pos.
+function Fast.focusEnemy(list, pos)
+    local best, bestPct, bestHp, bestName, bestDist = nil, math.huge, math.huge, nil, math.huge
+    for _, e in ipairs(list) do
+        local hum = e.humanoid
+        if hum then
+            local hp = hum.Health or 0
+            local maxHp = hum.MaxHealth or 0
+            local pct = (maxHp > 0) and (hp / maxHp) or 0
+            local nm = e.model.Name
+            local d = 0
+            if pos then
+                local ep = getEnemyPos(e)
+                if ep then d = (ep - pos).Magnitude end
+            end
+            local better = best == nil
+            if not better then
+                if pct < bestPct - 1e-6 then
+                    better = true
+                elseif math.abs(pct - bestPct) <= 1e-6 then
+                    if hp < bestHp then
+                        better = true
+                    elseif hp == bestHp then
+                        if nm < bestName then
+                            better = true
+                        elseif nm == bestName and d < bestDist then
+                            better = true
+                        end
+                    end
+                end
+            end
+            if better then
+                best, bestPct, bestHp, bestName, bestDist = e, pct, hp, nm, d
+            end
+        end
+    end
+    return best
+end
+
+-- Boss FX payload probe: logs a compact summary of each BossFX / BossFXFast
+-- event (type key + fields + referenced model names) so the remaining shapes
+-- (swing arc, spin ring) can be given exact dodge rules.
+function Fast.probeBossFx()
+    if Fast.bossHooked then return end
+    Fast.bossHooked = true
+    local okRs, rs = pcall(function() return game:GetService("ReplicatedStorage") end)
+    if not okRs or not rs then return end
+    local shared = rs:FindFirstChild("BossShared")
+    if not shared then return end
+    local function summarize(v, depth)
+        local t = type(v)
+        if t == "table" then
+            if depth <= 0 then return "{...}" end
+            local parts = {}
+            local n = 0
+            for k, val in pairs(v) do
+                n = n + 1
+                if n > 14 then parts[#parts + 1] = "..."; break end
+                parts[#parts + 1] = tostring(k) .. "=" .. summarize(val, depth - 1)
+            end
+            return "{" .. table.concat(parts, ",") .. "}"
+        elseif t == "string" or t == "number" or t == "boolean" then
+            if t == "number" then return string.format("%.2f", v) end
+            return tostring(v)
+        elseif t == "userdata" then
+            local okS, s = pcall(function() return tostring(v) end)
+            return okS and s or "?"
+        end
+        return t
+    end
+    for _, nm in ipairs({ "BossFX", "BossFXFast" }) do
+        local ev = shared:FindFirstChild(nm)
+        if ev then
+            pcall(function()
+                ev.OnClientEvent:Connect(function(payload)
+                    local now = os.clock()
+                    if now - (Fast.bossFxAt or 0) < 0.3 then return end
+                    Fast.bossFxAt = now
+                    local okS, text = pcall(function() return summarize(payload, 3) end)
+                    local extra = ""
+                    local char = LocalPlayer.Character
+                    local root = char and char:FindFirstChild("HumanoidRootPart")
+                    if root then extra = string.format(" me=(%.0f,%.0f)", root.Position.X, root.Position.Z) end
+                    teamLog("bossfx", nm .. " " .. tostring(okS and text or "?") .. extra, 0.7)
+                end)
+            end)
+        end
+    end
 end
 
 local function scanPickups()
@@ -905,6 +996,8 @@ local function myEnemy()
     for _, e in ipairs(scanEnemies()) do
         if isAlive(e) then alive[#alive + 1] = e end
     end
+    if #alive == 0 then return nil end
+    if Fast and Fast.focusEnemy then return Fast.focusEnemy(alive) end
     return pickMine(alive, function(e) return e.model.Name end, "enemy", function(e) return e.model end)
 end
 
@@ -1759,10 +1852,14 @@ local function myEnemyFrom(pos)
             end
         end
     end
-    if #clear > 0 then
-        return pickMine(clear, function(e) return e.model.Name end, "enemy", function(e) return e.model end)
+    -- focus fire: every client sees the same enemy list and HP, so the shared
+    -- lowest-HP-first order makes the bots hit the same target (see Fast.focusEnemy)
+    local function pickFrom(list)
+        if Fast and Fast.focusEnemy then return Fast.focusEnemy(list, pos) end
+        return pickMine(list, function(e) return e.model.Name end, "enemy", function(e) return e.model end)
     end
-    return pickMine(blocked, function(e) return e.model.Name end, "enemy", function(e) return e.model end)
+    if #clear > 0 then return pickFrom(clear) end
+    return pickFrom(blocked)
 end
 -- END ENEMY SAFE TARGET
 
@@ -3025,6 +3122,7 @@ function Skill.load()
         Skill.cfg = cfg
         Skill.skills = cfg.Skills
         Skill.buildRanking()
+        Skill.hookState()
     end
     return Skill.cfg
 end
@@ -3105,6 +3203,86 @@ function Skill.logRanking()
         return table.concat(parts, " | ")
     end
     teamLog("skillrank", "DPS " .. fmt(Skill.rows, "dps", 12) .. "\nAOE " .. fmt(Skill.aoeRows, "area", 12))
+end
+
+-- Sync our per-skill cooldown clocks with the server's State pushes
+-- ("cooldown", name, seconds) and ("reject", name, castId, cooldown) so a slow
+-- frame or a rejected cast does not make us keep trying to cast.
+function Skill.hookState()
+    if Skill.stateHooked then return end
+    Skill.stateHooked = true
+    local ok, ev = pcall(function()
+        local rs = game:GetService("ReplicatedStorage")
+        local srs = rs:FindFirstChild("SkillsInRS")
+        local sys = srs and srs:FindFirstChild("SkillSystem")
+        local rem = sys and sys:FindFirstChild("Remotes")
+        return rem and rem:FindFirstChild("State")
+    end)
+    if not (ok and ev) then return end
+    pcall(function()
+        ev.OnClientEvent:Connect(function(kind, a, b, c)
+            local now = os.clock()
+            if kind == "cooldown" and type(a) == "string" and type(b) == "number" then
+                Skill.nextByName[a] = math.max(Skill.nextByName[a] or 0, now + b)
+            elseif kind == "reject" and type(a) == "string" then
+                local cd = (type(c) == "number" and c) or 0
+                Skill.nextByName[a] = math.max(Skill.nextByName[a] or 0, now + cd + 0.25)
+            end
+        end)
+    end)
+end
+
+-- Best aim point for an AoE skill: the alive enemy with the most neighbours
+-- inside this skill's footprint (Strike/Zone radius, Chain first search radius,
+-- Cone/Beam forward corridor from me through the candidate).
+function Skill.clusterAim(alive, def, root)
+    local kind = def.Kind or ""
+    local radius = tonumber(def.Radius) or 0
+    local length = tonumber(def.Length) or 0
+    local width = tonumber(def.Width) or 0
+    local firstR = tonumber(def.FirstSearchRadius) or 14
+    local half = math.rad(tonumber(def.HalfAngleDeg) or 30)
+    local best, bestCount, bestDist = nil, 0, math.huge
+    local function inFootprint(cp, op)
+        local dx, dz = op.X - cp.X, op.Z - cp.Z
+        local d = math.sqrt(dx * dx + dz * dz)
+        if kind == "Strike" or kind == "Zone" then
+            return d <= radius
+        elseif kind == "Chain" then
+            return d <= firstR
+        elseif kind == "Cone" or kind == "Beam" then
+            -- the cone/beam apex is the player: measure the enemy from root
+            if not root then return false end
+            local rx, rz = op.X - root.Position.X, op.Z - root.Position.Z
+            local fx, fz = cp.X - root.Position.X, cp.Z - root.Position.Z
+            local fm = math.sqrt(fx * fx + fz * fz)
+            if fm < 0.01 then return d <= 3 end
+            local ux, uz = fx / fm, fz / fm
+            local fwd = rx * ux + rz * uz
+            local lat = -rx * uz + rz * ux
+            if fwd < -1 or fwd > length then return false end
+            if kind == "Cone" then
+                return math.abs(lat) <= math.tan(half) * math.max(fwd, 0.01)
+            end
+            return math.abs(lat) <= width / 2 + 2
+        end
+        return d <= math.max(radius, 3)
+    end
+    for _, cand in ipairs(alive) do
+        local cp = getEnemyPos(cand)
+        if cp then
+            local count = 0
+            for _, other in ipairs(alive) do
+                local op = getEnemyPos(other)
+                if op and inFootprint(cp, op) then count = count + 1 end
+            end
+            local myDist = root and (cp - root.Position).Magnitude or 0
+            if count > bestCount or (count == bestCount and count > 0 and myDist < bestDist) then
+                best, bestCount, bestDist = cand, count, myDist
+            end
+        end
+    end
+    return best, bestCount
 end
 
 -- usable reach per skill kind (studs); Line/Cone/Beam are aimed with the cursor.
@@ -3409,6 +3587,9 @@ function Skill.tick(root, humanoid, char, enemy, enemyPos, nearEnemies, dodging)
     if not char or not humanoid then return end
     Skill.load()
     local now = os.clock()
+    -- 25 Hz is plenty for casting/aiming and keeps the frame light
+    if now < (Skill.tickNext or 0) then return end
+    Skill.tickNext = now + 0.04
     local aoeWanted = (nearEnemies or 0) >= 2
     -- auto equip the best pet (its SkillKey is the skill the toolbar Tool casts)
     Skill.ensurePet(aoeWanted)
@@ -3473,6 +3654,24 @@ function Skill.tick(root, humanoid, char, enemy, enemyPos, nearEnemies, dodging)
         return
     end
     if now - Skill.equipAt < 0.3 then return end
+    -- AoE: aim at the enemy with the most neighbours inside the skill footprint
+    Skill.cluster = nil
+    if def.AoE == true then
+        local alive = {}
+        for _, e in ipairs(scanEnemies()) do
+            if isAlive(e) then alive[#alive + 1] = e end
+        end
+        if #alive > 1 then
+            local cand, count = Skill.clusterAim(alive, def, root)
+            if cand then
+                local cp = getEnemyPos(cand)
+                if cp then
+                    enemyPos = cp
+                    Skill.cluster = count
+                end
+            end
+        end
+    end
     local cam = workspace.CurrentCamera
     if not cam then return end
     local kind = def.Kind or "Projectile"
@@ -3492,7 +3691,7 @@ function Skill.tick(root, humanoid, char, enemy, enemyPos, nearEnemies, dodging)
     end
     Skill.nextByName[name] = nextAt
     pcall(function() tool:Activate() end)
-    teamLog("skill", string.format("cast %s %s dist=%.1f reach=%.1f%s%s", name, kind, dist, Skill.reach(def), def.AoE and " topdown" or "", dodging and " while-dodge" or ""), 2)
+    teamLog("skill", string.format("cast %s %s dist=%.1f reach=%.1f%s%s cluster=%d", name, kind, dist, Skill.reach(def), def.AoE and " topdown" or "", dodging and " while-dodge" or "", Skill.cluster or 0), 2)
 end
 
 -- ===== MAIN LOOP =====
@@ -3747,7 +3946,14 @@ local function step(dt)
     Fast.frames = Fast.frames + 1
     Fast.accum = Fast.accum + dt
     if Fast.accum >= 10 then
-        teamLog("perf", string.format("fps=%.1f dt=%.3fms", Fast.frames / Fast.accum, Fast.accum / Fast.frames * 1000), 10)
+        local fps = Fast.frames / Fast.accum
+        teamLog("perf", string.format("fps=%.1f dt=%.3fms", fps, Fast.accum / Fast.frames * 1000), 10)
+        -- adaptive refresh rates: slow devices get lighter ESP / control loops
+        if fps < 40 then
+            CFG.espInterval, CFG.controlInterval = 0.5, 0.25
+        elseif fps >= 50 then
+            CFG.espInterval, CFG.controlInterval = 0.25, 0.2
+        end
         Fast.frames, Fast.accum = 0, 0
     end
     local char = LocalPlayer.Character
@@ -3805,11 +4011,22 @@ local function step(dt)
     coordination.dungeonStatus = nil
     movementPaused = false
 
-    -- decide goal
+    -- decide goal (reused for 0.08 s unless the emergency dodge takes over)
     if origin and humanoid and humanoid.Health > 0 then
-        currentGoal = emergencyDodge or decideGoal(origin, humanoid)
+        if emergencyDodge then
+            currentGoal = emergencyDodge
+            Fast.goalAt = nil
+        else
+            local gnow = os.clock()
+            if not Fast.goalAt or gnow - Fast.goalAt >= 0.08 then
+                Fast.cachedGoal = decideGoal(origin, humanoid)
+                Fast.goalAt = gnow
+            end
+            currentGoal = Fast.cachedGoal
+        end
     else
         currentGoal = nil
+        Fast.goalAt = nil
     end
     currentGoal = avoidBlockedGoal(currentGoal, root and root.Position, origin)
     coordination.phase = currentGoal and currentGoal.kind or (followEnabled and "idle: no target" or "idle: follow off")
@@ -5007,19 +5224,19 @@ teamLog("boot", "WIP v" .. WIP_VERSION .. " place=" .. tostring(game.PlaceId) ..
 
 -- Probes: one game snapshot a few seconds after start, then damage events.
 task.delay(8, function()
-    if lifecycleEnv.WipStop == stopWip then
+    if lifecycleEnv.WipStop == stopWip and getMyIndex() == 0 then
         local ok, err = pcall(runGameProbe)
         if not ok then teamLog("probe-error", "gameprobe: " .. tostring(err)) end
     end
 end)
 task.delay(14, function()
-    if lifecycleEnv.WipStop == stopWip then
+    if lifecycleEnv.WipStop == stopWip and getMyIndex() == 0 then
         local ok, err = pcall(runDeepProbe)
         if not ok then teamLog("probe-error", "deepprobe: " .. tostring(err)) end
     end
 end)
 task.delay(20, function()
-    if lifecycleEnv.WipStop == stopWip then
+    if lifecycleEnv.WipStop == stopWip and getMyIndex() == 0 then
         local ok, err = pcall(runSkillProbe)
         if not ok then teamLog("probe-error", "skillprobe: " .. tostring(err)) end
     end
@@ -5031,25 +5248,25 @@ task.delay(22, function()
     end
 end)
 task.delay(26, function()
-    if lifecycleEnv.WipStop == stopWip then
+    if lifecycleEnv.WipStop == stopWip and getMyIndex() == 0 then
         local ok, err = pcall(runPetProbe)
         if not ok then teamLog("probe-error", "petprobe: " .. tostring(err)) end
     end
 end)
 task.delay(30, function()
-    if lifecycleEnv.WipStop == stopWip then
+    if lifecycleEnv.WipStop == stopWip and getMyIndex() == 0 then
         local ok, err = pcall(runPetShopProbe)
         if not ok then teamLog("probe-error", "petshopprobe: " .. tostring(err)) end
     end
 end)
 task.delay(34, function()
-    if lifecycleEnv.WipStop == stopWip then
+    if lifecycleEnv.WipStop == stopWip and getMyIndex() == 0 then
         local ok, err = pcall(runBossProbe)
         if not ok then teamLog("probe-error", "bossprobe: " .. tostring(err)) end
     end
 end)
 task.delay(38, function()
-    if lifecycleEnv.WipStop == stopWip then
+    if lifecycleEnv.WipStop == stopWip and getMyIndex() == 0 then
         local ok, err = pcall(runGateProbe)
         if not ok then teamLog("probe-error", "gateprobe: " .. tostring(err)) end
     end
@@ -5064,6 +5281,7 @@ task.spawn(function()
         task.wait(0.5)
     end
 end)
+pcall(Fast.probeBossFx)
 watchDamage(LocalPlayer.Character)
 
 -- Re-attach character-dependent visuals after a respawn (soft teleport).
