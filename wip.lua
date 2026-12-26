@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.69"
+local WIP_VERSION = "0.7.70"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -581,8 +581,8 @@ function Fast.hookDungeon()
                 d.theme, d.wave, d.total, d.left, d.boss = p.theme, p.wave, p.total, p.left, p.boss
                 d.goal = nil
                 if Fast.log then
-                    Fast.log("wave", string.format("%s %s/%s left=%s boss=%s", tostring(p.theme), tostring(p.wave),
-                        tostring(p.total or "?"), tostring(p.left or "?"), p.boss and "1" or "0"), 0.5)
+                    Fast.log("wave", string.format("%s %s/%s left=%s boss=%s n=%d", tostring(p.theme), tostring(p.wave),
+                        tostring(p.total or "?"), tostring(p.left or "?"), p.boss and "1" or "0", #Players:GetPlayers()), 0.5)
                 end
             elseif t == "left" then
                 d.left = p.left
