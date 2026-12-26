@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.82"
+local WIP_VERSION = "0.7.83"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -5902,6 +5902,170 @@ function Fast.probeGrass3()
     sendProbe("grassprobe3", table.concat(lines, "\n"))
 end
 
+-- Mainland PvP + animal-selection probe (run in the main place): safe-zone
+-- part, SafeZoneCheck / ClanRules modules, player attributes, PvP/animal
+-- related scripts, remotes and GUI names.
+function Fast.probeMainland()
+    local lines = {}
+    local function add(s) lines[#lines + 1] = tostring(s) end
+    local function listKeys(t, maxN)
+        local out = {}
+        for k in pairs(t) do
+            out[#out + 1] = tostring(k)
+            if #out >= (maxN or 40) then break end
+        end
+        table.sort(out)
+        return table.concat(out, ",")
+    end
+    local function attrs(inst)
+        local out = {}
+        local okA, a = pcall(function() return inst:GetAttributes() end)
+        if okA and type(a) == "table" then
+            for k, v in pairs(a) do
+                out[#out + 1] = tostring(k) .. "=" .. tostring(v)
+                if #out >= 24 then break end
+            end
+        end
+        table.sort(out)
+        return table.concat(out, " ")
+    end
+    local function lvlOf(pl)
+        local ls = pl:FindFirstChild("leaderstats")
+        local lv = ls and ls:FindFirstChild("Level")
+        return lv and lv.Value or nil
+    end
+    local function kwMatch(name)
+        local ln = string.lower(tostring(name))
+        for _, k in ipairs({ "animal", "morph", "dino", "pvp", "safe", "clan", "select", "team", "attack", "combat", "weapon" }) do
+            if ln:find(k, 1, true) then return true end
+        end
+        return false
+    end
+    add("== mainland probe v" .. WIP_VERSION .. " place=" .. tostring(game.PlaceId) .. " job=" .. tostring(game.JobId))
+    local char = LocalPlayer.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    add(string.format("me=%s lvl=%s hp=%s/%s pos=%s", LocalPlayer.Name, tostring(lvlOf(LocalPlayer)),
+        tostring(hum and hum.Health), tostring(hum and hum.MaxHealth),
+        root and string.format("(%.0f,%.0f,%.0f)", root.Position.X, root.Position.Y, root.Position.Z) or "nil"))
+    add("me attrs: " .. attrs(LocalPlayer))
+    if char then add("char attrs: " .. attrs(char)) end
+    local okRs, rs = pcall(function() return game:GetService("ReplicatedStorage") end)
+    local zoneMod = nil
+    if okRs and rs then
+        local fa = Workspace:FindFirstChild("FightingArea")
+        add("FightingArea: " .. (fa and "found" or "missing"))
+        if fa then
+            for _, c in ipairs(fa:GetChildren()) do
+                if c:IsA("BasePart") then
+                    add(string.format("  part %s [%s] pos=(%.0f,%.0f,%.0f) size=(%.0f,%.0f,%.0f) rot=(%.0f,%.0f,%.0f) transp=%.2f",
+                        c.Name, c.ClassName, c.Position.X, c.Position.Y, c.Position.Z,
+                        c.Size.X, c.Size.Y, c.Size.Z, c.Orientation.X, c.Orientation.Y, c.Orientation.Z, c.Transparency))
+                    if root and c.Name == "FightingZonePart" then
+                        local rel = c.CFrame:PointToObjectSpace(root.Position)
+                        local half = c.Size / 2
+                        add(string.format("  inside FightingZonePart=%s rel=(%.1f,%.1f,%.1f)",
+                            tostring(math.abs(rel.X) <= half.X and math.abs(rel.Z) <= half.Z), rel.X, rel.Y, rel.Z))
+                    end
+                else
+                    add("  child " .. c.Name .. " [" .. c.ClassName .. "]")
+                end
+            end
+        end
+        local sz = rs:FindFirstChild("SafeZoneCheck")
+        add("SafeZoneCheck: " .. (sz and sz.ClassName or "missing"))
+        if sz then
+            local okM, mod = pcall(require, sz)
+            if okM and type(mod) == "table" then
+                zoneMod = mod
+                add("  keys: " .. listKeys(mod))
+                if char and type(mod.IsProtected) == "function" then
+                    local okP, prot = pcall(mod.IsProtected, char)
+                    add("  IsProtected(me)=" .. tostring(okP and prot or ("err " .. tostring(prot))))
+                end
+                if root and type(mod.IsProtected) == "function" then
+                    local okP2, prot2 = pcall(mod.IsProtected, root)
+                    add("  IsProtected(me.root)=" .. tostring(okP2 and prot2 or ("err " .. tostring(prot2))))
+                end
+            else
+                add("  require failed: " .. tostring(mod))
+            end
+        end
+        local cs = rs:FindFirstChild("ClanShared")
+        local cr = cs and cs:FindFirstChild("ClanRules")
+        if cr then
+            local okC, cmod = pcall(require, cr)
+            if okC and type(cmod) == "table" then
+                add("ClanRules keys: " .. listKeys(cmod))
+                for _, pl in ipairs(Players:GetPlayers()) do
+                    if pl ~= LocalPlayer then
+                        local okD, v = pcall(cmod.CanDamage, LocalPlayer, pl)
+                        add("  CanDamage(me," .. pl.Name .. ")=" .. tostring(okD and v or ("err " .. tostring(v))))
+                    end
+                end
+            else
+                add("ClanRules require failed: " .. tostring(cmod))
+            end
+        else
+            add("ClanRules: missing")
+        end
+        for _, pl in ipairs(Players:GetPlayers()) do
+            local pc = pl.Character
+            local ph = pc and pc:FindFirstChildOfClass("Humanoid")
+            local prot = "?"
+            if pc and zoneMod and type(zoneMod.IsProtected) == "function" then
+                local okP, v = pcall(zoneMod.IsProtected, pc)
+                prot = tostring(okP and v or ("err " .. tostring(v)))
+            end
+            add(string.format("player %s uid=%d lvl=%s hp=%s/%s protected=%s attrs[%s]", pl.Name, pl.UserId, tostring(lvlOf(pl)),
+                tostring(ph and ph.Health), tostring(ph and ph.MaxHealth), prot, attrs(pl)))
+        end
+        local rsNames = {}
+        for _, c in ipairs(rs:GetChildren()) do rsNames[#rsNames + 1] = c.Name .. "[" .. c.ClassName .. "]" end
+        add("ReplicatedStorage children(" .. #rsNames .. "): " .. string.sub(table.concat(rsNames, ","), 1, 3000))
+        local ps = LocalPlayer:FindFirstChild("PlayerScripts")
+        if ps then
+            local names = {}
+            for _, d in ipairs(ps:GetDescendants()) do
+                if d:IsA("LuaSourceContainer") then names[#names + 1] = d.Name end
+            end
+            add("PlayerScripts scripts(" .. #names .. "): " .. string.sub(table.concat(names, ","), 1, 3000))
+        end
+        local pg = LocalPlayer:FindFirstChild("PlayerGui")
+        if pg then
+            local names = {}
+            for _, c in ipairs(pg:GetChildren()) do names[#names + 1] = c.Name .. "[" .. c.ClassName .. "]" end
+            add("PlayerGui(" .. #names .. "): " .. string.sub(table.concat(names, ","), 1, 2500))
+        end
+        local wsMatch = {}
+        for _, c in ipairs(Workspace:GetChildren()) do
+            if kwMatch(c.Name) then wsMatch[#wsMatch + 1] = c.Name .. "[" .. c.ClassName .. "]" end
+        end
+        add("Workspace kw: " .. table.concat(wsMatch, ","))
+        local hits = {}
+        for _, d in ipairs(rs:GetDescendants()) do
+            local ln = string.lower(d.Name)
+            if ln:find("animal", 1, true) or ln:find("morph", 1, true) or ln:find("select", 1, true) then
+                hits[#hits + 1] = d:GetFullName() .. "[" .. d.ClassName .. "]"
+                if #hits >= 40 then break end
+            end
+        end
+        add("animal/morph/select rs hits: " .. table.concat(hits, " | "))
+        if ps then
+            local hits2 = {}
+            for _, d in ipairs(ps:GetDescendants()) do
+                local ln = string.lower(d.Name)
+                if ln:find("animal", 1, true) or ln:find("morph", 1, true) or ln:find("select", 1, true) then
+                    hits2[#hits2 + 1] = d.Name .. "[" .. d.ClassName .. "]"
+                    if #hits2 >= 20 then break end
+                end
+            end
+            add("animal/morph/select ps hits: " .. table.concat(hits2, ","))
+        end
+    end
+    sendProbe("mainlandprobe", table.concat(lines, "\n"))
+end
+
 -- Title probe: title-related scripts/modules (name contains "title"), their
 -- decompiled sources, title-related ReplicatedStorage instances and attributes.
 function Fast.titleProbe()
@@ -6204,6 +6368,12 @@ task.delay(50, function()
     if lifecycleEnv.WipStop == stopWip and getMyIndex() == 0 then
         local ok, err = pcall(Fast.probeGrass3)
         if not ok then teamLog("probe-error", "grassprobe3: " .. tostring(err)) end
+    end
+end)
+task.delay(56, function()
+    if lifecycleEnv.WipStop == stopWip and getMyIndex() == 0 then
+        local ok, err = pcall(Fast.probeMainland)
+        if not ok then teamLog("probe-error", "mainlandprobe: " .. tostring(err)) end
     end
 end)
 
