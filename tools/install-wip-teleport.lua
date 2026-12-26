@@ -34,7 +34,7 @@ local source = [====[--[[
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.75"
+local WIP_VERSION = "0.7.76"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -90,6 +90,7 @@ local CFG = {
     hatchInterval = 2.5,      -- seconds between pet-shop hatches (server rate limits bursts)
     hatchReserve = 0,         -- shards kept back from auto hatch
     leaderOutGrace = 15,      -- seconds the leader must be outside the dungeon before non-leaders leave/rejoin
+    autoStopTheme = "Volcano", -- leader auto-restarts the dungeon when this theme's wave 1 starts ("" = off)
     clickRange = 5,           -- studs; click enemies within this range
     clickInterval = 0.15,     -- seconds between clicks
     dodgeMargin = 3,          -- extra studs beyond a hazard radius/edge to keep
@@ -144,6 +145,7 @@ if type(readfile) == "function" then
         if type(saved.publicDeniedServer) == "string" and saved.publicDeniedServer:match("^%d+$") then publicDeniedServer = saved.publicDeniedServer end
         if type(saved.privateTestEnabled) == "boolean" then privateTestEnabled = saved.privateTestEnabled end
         if type(saved.autoUpdateEnabled) == "boolean" then autoUpdateEnabled = saved.autoUpdateEnabled end
+        if type(saved.autoStopTheme) == "string" and #saved.autoStopTheme <= 30 then CFG.autoStopTheme = saved.autoStopTheme end
     end
 end
 local function saveSettings()
@@ -154,6 +156,7 @@ local function saveSettings()
             aimClickEnabled = aimClickEnabled, autoDungeonEnabled = autoDungeonEnabled,
             autoUpdateEnabled = autoUpdateEnabled, usePublicEnabled = usePublicEnabled, privateTestEnabled = privateTestEnabled,
             publicFallbackJob = publicFallbackJob, publicDeniedServer = publicDeniedServer,
+            autoStopTheme = CFG.autoStopTheme,
         }))
     end)
     if not ok then warn("[WIP] Could not save settings: " .. tostring(err)) end
@@ -654,6 +657,7 @@ function Fast.hookDungeon()
                     Fast.log("wave", string.format("%s %s/%s left=%s boss=%s n=%d", tostring(p.theme), tostring(p.wave),
                         tostring(p.total or "?"), tostring(p.left or "?"), p.boss and "1" or "0", #Players:GetPlayers()), 0.5)
                 end
+                if p.wave == 1 and Fast.onWaveStart then pcall(Fast.onWaveStart, p.theme) end
             elseif t == "left" then
                 d.left = p.left
             elseif t == "goal" then
@@ -865,6 +869,29 @@ local function teamLog(tag, text, minInterval)
     end)
 end
 Fast.log = teamLog
+
+-- Auto-reset: when the first wave of CFG.autoStopTheme starts, the leader asks
+-- the coordinator to restart the dungeon (POST /restart -> every bot leaves
+-- and the leader re-queues from the lobby). "" = off. Default "Volcano":
+-- run the loop Toy..Ice then reset (Volcano/Electro/Mecha average below it).
+Fast.onWaveStart = function(theme)
+    local stop = CFG.autoStopTheme
+    if not stop or stop == "" or theme ~= stop then return end
+    if LocalPlayer.UserId ~= teamLeader then return end
+    local now = os.clock()
+    if Fast.autoRestartAt and now - Fast.autoRestartAt < 180 then return end
+    Fast.autoRestartAt = now
+    task.spawn(function()
+        local response, err = teamRequest("POST", "/restart", { user_id = tostring(LocalPlayer.UserId) })
+        if response and type(response.seq) == "number" then
+            coordination.restartSeqSeen = response.seq
+            coordination.restartUntil = os.clock() + 180
+            teamLog("restart", "auto restart at " .. tostring(theme) .. " seq=" .. tostring(response.seq), 0)
+        else
+            teamLog("restart", "auto restart failed: " .. tostring(err), 0)
+        end
+    end)
+end
 
 local function publishRoster()
     local members = {}
@@ -2916,6 +2943,11 @@ local function updateStatus()
         updateButton.Text = "[H] Auto update: " .. (autoUpdateEnabled and "ON" or "OFF")
         updateButton.BackgroundColor3 = autoUpdateEnabled and Color3.fromRGB(0, 120, 80) or Color3.fromRGB(75, 75, 75)
     end
+    if coordination.autoStopButton then
+        local stopOn = CFG.autoStopTheme and CFG.autoStopTheme ~= ""
+        coordination.autoStopButton.Text = "[V] Auto-reset at: " .. (stopOn and CFG.autoStopTheme or "off")
+        coordination.autoStopButton.BackgroundColor3 = stopOn and Color3.fromRGB(0, 120, 80) or Color3.fromRGB(75, 75, 75)
+    end
 end
 
 local function initControls()
@@ -2929,7 +2961,7 @@ local function initControls()
     gui.Parent = CoreGui
 
     local panel = Instance.new("Frame")
-    panel.Size = UDim2.new(0, 480, 0, 110)
+    panel.Size = UDim2.new(0, 480, 0, 140)
     panel.Position = UDim2.new(0, 8, 0, 4)
     panel.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
     panel.BackgroundTransparency = 0.2
@@ -3036,6 +3068,26 @@ local function initControls()
     restartButton.BackgroundColor3 = Color3.fromRGB(140, 90, 30)
     restartButton.Parent = panel
     restartButton.MouseButton1Click:Connect(requestDungeonRestart)
+    local stopThemes = { "", "Volcano", "Electro", "Mecha" }
+    local function cycleAutoStopTheme()
+        local cur = CFG.autoStopTheme or ""
+        local idx = 1
+        for i, name in ipairs(stopThemes) do
+            if name == cur then idx = i end
+        end
+        CFG.autoStopTheme = stopThemes[idx % #stopThemes + 1]
+    end
+    local autoStopButton = Instance.new("TextButton")
+    autoStopButton.Size = UDim2.new(0, 190, 0, 25)
+    autoStopButton.Position = UDim2.new(0, 4, 0, 109)
+    autoStopButton.TextColor3 = Color3.new(1, 1, 1)
+    autoStopButton.Parent = panel
+    autoStopButton.MouseButton1Click:Connect(function()
+        cycleAutoStopTheme()
+        saveSettings()
+        updateStatus()
+    end)
+    coordination.autoStopButton = autoStopButton
     updateStatus()
 
     if inputConnection then inputConnection:Disconnect() end
@@ -3080,6 +3132,12 @@ local function initControls()
         end
         if input.KeyCode == Enum.KeyCode.R then
             requestDungeonRestart()
+            return
+        end
+        if input.KeyCode == Enum.KeyCode.V then
+            cycleAutoStopTheme()
+            saveSettings()
+            updateStatus()
             return
         end
         if input.KeyCode == Enum.KeyCode.I then

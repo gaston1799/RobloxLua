@@ -6,6 +6,7 @@ b=s.index('-- ===== HELPERS =====',a)
 state=s[a:b]
 prelude=r'''
 local LocalPlayer={UserId=1}
+local CFG={autoStopTheme="Volcano"}
 local encoded
 local game={GetService=function() return {JSONDecode=function() return {usePublicEnabled=true, publicFallbackJob="public-job", publicDeniedServer="42"} end, JSONEncode=function(_, value) encoded=value return "saved" end} end}
 local function readfile() return "saved" end
