@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.70"
+local WIP_VERSION = "0.7.71"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -580,6 +580,15 @@ function Fast.hookDungeon()
             if t == "wave" then
                 d.theme, d.wave, d.total, d.left, d.boss = p.theme, p.wave, p.total, p.left, p.boss
                 d.goal = nil
+                -- party roster: dungeon difficulty scales with player count, so
+                -- log who is in the instance whenever it changes
+                local plist = {}
+                for _, pl in ipairs(Players:GetPlayers()) do plist[#plist + 1] = pl.Name end
+                local pnames = table.concat(plist, ",")
+                if pnames ~= Fast.dungeonParty then
+                    Fast.dungeonParty = pnames
+                    if Fast.log then Fast.log("party", string.format("n=%d %s", #plist, pnames), 0.5) end
+                end
                 if Fast.log then
                     Fast.log("wave", string.format("%s %s/%s left=%s boss=%s n=%d", tostring(p.theme), tostring(p.wave),
                         tostring(p.total or "?"), tostring(p.left or "?"), p.boss and "1" or "0", #Players:GetPlayers()), 0.5)
