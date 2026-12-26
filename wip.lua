@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.68"
+local WIP_VERSION = "0.7.69"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -555,6 +555,54 @@ function Fast.expWatch()
     log("exp", string.format("%s x=%.0f z=%.0f L=%s lvl=%s exp=%s atk=%s %s", mname, posX, posZ, lighting, lvl, expPair, atk, coin), 1)
 end
 
+-- Dungeon wave / goal events: ReplicatedStorage.DungeonRemote.OnClientEvent
+-- payload (see game-scripts/DungeonClient.lua):
+--   {t="wave", theme, wave, total, left, boss}   wave start
+--   {t="left", left}                             dinos left update
+--   {t="goal", text}                             objective text (gate etc.)
+--   {t="break"} {t="countdown", n} {t="toast", text}
+--   {t="end", won, waves, xp, shards, back}      run summary
+-- Stored in Fast.dungeon and logged as wave / goal / end (dedup by text).
+Fast.dungeon = { theme = nil, wave = 0, total = 0, left = 0, boss = false, goal = nil }
+Fast.dungeonHooked = false
+function Fast.hookDungeon()
+    if Fast.dungeonHooked then return end
+    Fast.dungeonHooked = true
+    local ok, remote = pcall(function()
+        return game:GetService("ReplicatedStorage"):WaitForChild("DungeonRemote", 5)
+    end)
+    if not ok or not remote then return end
+    local ok2 = pcall(function()
+        remote.OnClientEvent:Connect(function(p)
+            if type(p) ~= "table" then return end
+            local t = p.t
+            local d = Fast.dungeon
+            if t == "wave" then
+                d.theme, d.wave, d.total, d.left, d.boss = p.theme, p.wave, p.total, p.left, p.boss
+                d.goal = nil
+                if Fast.log then
+                    Fast.log("wave", string.format("%s %s/%s left=%s boss=%s", tostring(p.theme), tostring(p.wave),
+                        tostring(p.total or "?"), tostring(p.left or "?"), p.boss and "1" or "0"), 0.5)
+                end
+            elseif t == "left" then
+                d.left = p.left
+            elseif t == "goal" then
+                d.goal = p.text
+                if Fast.log then Fast.log("goal", tostring(p.text), 0.5) end
+            elseif t == "break" then
+                d.goal = nil
+            elseif t == "end" then
+                d.goal = nil
+                if Fast.log then
+                    Fast.log("end", string.format("won=%s waves=%s xp=%s shards=%s back=%s", tostring(p.won),
+                        tostring(p.waves), tostring(p.xp), tostring(p.shards), tostring(p.back)), 0.5)
+                end
+            end
+        end)
+    end)
+    if not ok2 then Fast.dungeonHooked = false end
+end
+
 -- Boss FX payload probe: logs a compact summary of each BossFX / BossFXFast
 -- event (type key + fields + referenced model names) so the remaining shapes
 -- (swing arc, spin ring) can be given exact dodge rules.
@@ -621,6 +669,7 @@ end
 -- Event-driven set (see Fast): no Workspace:GetDescendants() per call.
 local function scanProximities()
     Fast.initPrompts()
+    Fast.hookDungeon()
     local list = {}
     for p in pairs(Fast.promptSet) do
         if p.Parent and p.Enabled then
