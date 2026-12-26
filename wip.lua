@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.88"
+local WIP_VERSION = "0.7.89"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -6536,6 +6536,64 @@ function Fast.probePvp3()
     end
 end
 
+-- Animal skin handler probe: SkinsHandler module source (the Giraffe / Eagle /
+-- Penguin buttons call SkinsHandler.SpawnSkin(folder, model, anim)), plus the
+-- AnimalsGUI top-level children.
+function Fast.probeSkins()
+    local lines = {}
+    local function add(s) lines[#lines + 1] = tostring(s) end
+    local function flush()
+        if #lines > 0 then
+            sendProbe("skinsprobe", table.concat(lines, "\n"))
+            lines = {}
+        end
+    end
+    local env = type(getgenv) == "function" and getgenv() or _G
+    local decompileFn = env.decompile or decompile
+    local getBytecode = env.getscriptbytecode or getscriptbytecode
+    local function sourceOf(inst, cap)
+        local src = nil
+        if type(getBytecode) == "function" then
+            local okB, bytes = pcall(getBytecode, inst)
+            if okB and type(bytes) == "string" and #bytes > 0 and type(decompileFn) == "function" then
+                local okD, text = pcall(decompileFn, bytes)
+                if okD and type(text) == "string" and #text > 0 then src = text end
+            end
+        end
+        if not src and type(decompileFn) == "function" then
+            local okD, text = pcall(decompileFn, inst)
+            if okD and type(text) == "string" and #text > 0 then src = text end
+        end
+        cap = cap or 24000
+        if src and #src > cap then src = src:sub(1, cap) .. "\n...[truncated]" end
+        return src
+    end
+    add("== skins probe v" .. WIP_VERSION)
+    local pg = LocalPlayer:FindFirstChild("PlayerGui")
+    local ag = pg and pg:FindFirstChild("AnimalsGUI")
+    if ag then
+        local names = {}
+        for _, c in ipairs(ag:GetChildren()) do names[#names + 1] = c.Name .. "[" .. c.ClassName .. "]" end
+        add("AnimalsGUI children: " .. table.concat(names, ","))
+        local sh = ag:FindFirstChild("SkinsHandler", true)
+        if not sh then
+            for _, d in ipairs(ag:GetDescendants()) do
+                if d:IsA("ModuleScript") then sh = d break end
+            end
+        end
+        add("SkinsHandler: " .. (sh and sh:GetFullName() or "not found"))
+        flush()
+        if sh then
+            local src = sourceOf(sh, 30000)
+            add("== SkinsHandler source=" .. tostring(src and #src or 0))
+            if src then add(src) end
+            flush()
+        end
+    else
+        add("AnimalsGUI not found")
+    end
+end
+
 -- Title probe: title-related scripts/modules (name contains "title"), their
 -- decompiled sources, title-related ReplicatedStorage instances and attributes.
 function Fast.titleProbe()
@@ -6868,6 +6926,12 @@ task.delay(80, function()
     if lifecycleEnv.WipStop == stopWip and getMyIndex() == 0 then
         local ok, err = pcall(Fast.probePvp3)
         if not ok then teamLog("probe-error", "pvp3probe: " .. tostring(err)) end
+    end
+end)
+task.delay(86, function()
+    if lifecycleEnv.WipStop == stopWip and getMyIndex() == 0 then
+        local ok, err = pcall(Fast.probeSkins)
+        if not ok then teamLog("probe-error", "skinsprobe: " .. tostring(err)) end
     end
 end)
 
