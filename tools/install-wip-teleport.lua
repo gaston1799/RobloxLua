@@ -34,7 +34,7 @@ local source = [====[--[[
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.81"
+local WIP_VERSION = "0.7.82"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -911,6 +911,21 @@ Fast.onWaveStart = function(theme)
             teamLog("restart", "auto restart failed: " .. tostring(err), 0)
         end
     end)
+end
+
+-- Position of the lobby Pet Shop pedestal (for walking there to hatch eggs: the
+-- server rejects PetShop.Hatch with "Go to the Pet Shop to hatch eggs." when far).
+function Fast.petShopSpot()
+    local shop = Workspace:FindFirstChild("PetShop")
+    if not shop then return nil end
+    for _, name in ipairs({ "Pedestal", "RobotPedestal" }) do
+        local ped = shop:FindFirstChild(name)
+        local prompt = ped and ped:FindFirstChild("ShopPrompt")
+        local part = prompt and prompt.Parent
+        if part and part:IsA("BasePart") then return part.Position end
+        if ped and ped:IsA("BasePart") then return ped.Position end
+    end
+    return nil
 end
 
 local function publishRoster()
@@ -4512,6 +4527,27 @@ local function step(dt)
     -- team or dungeon wait would otherwise hold the character in place.
     local emergencyDodge = botEnabled and root and humanoid and humanoid.Health > 0
         and getDodgeGoal(root.Position) or nil
+
+    -- Hatch gate BEFORE the wait-for-team pause: a bot waiting for the team
+    -- must still walk to the Pet Shop and spend its PetShards (hatchPending).
+    if botEnabled and root and humanoid and not emergencyDodge and game.PlaceId == 5712833750 and Fast.hatchPending then
+        local spot = Fast.petShopSpot and Fast.petShopSpot() or nil
+        if spot then
+            local hx, hz = spot.X - root.Position.X, spot.Z - root.Position.Z
+            if math.sqrt(hx * hx + hz * hz) > 8 then
+                coordination.phase = "pet shop"
+                hideArrow()
+                currentGoal = nil
+                movementPaused = false
+                humanoid:MoveTo(spot)
+            else
+                coordination.phase = "hatching"
+                pauseMovement(humanoid, root)
+            end
+            coordination.dungeonStatus = "Hatching: spending PetShards"
+            return
+        end
+    end
 
     if not botEnabled or (not emergencyDodge and coordination.waitForTeam and coordination.url ~= "" and coordination.token ~= "") then
         coordination.phase = not botEnabled and "bot paused" or "waiting for team after teleport"
