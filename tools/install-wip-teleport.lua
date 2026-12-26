@@ -34,7 +34,7 @@ local source = [====[--[[
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.73"
+local WIP_VERSION = "0.7.74"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -553,7 +553,51 @@ function Fast.expWatch()
         local okM, m = pcall(Fast.getMap)
         if okM and m then mname = tostring(m) end
     end
+    local curN = tonumber(string.match(expPair, "^(%d+)"))
+    local reqN = tonumber(string.match(expPair, "/(%d+)"))
+    if tonumber(lvl) and curN then
+        Fast.expNow = { lvl = tonumber(lvl), cur = curN, req = reqN or 0, at = now }
+    end
     log("exp", string.format("%s x=%.0f z=%.0f L=%s lvl=%s exp=%s atk=%s %s", mname, posX, posZ, lighting, lvl, expPair, atk, coin), 1)
+end
+
+-- EXP metric for the level/time calculator: every 20 s log the smoothed exp
+-- rate (M/s), levels per minute, cumulative exp and ETA to level 30k.
+-- Required exp per level is Level * 1000, so cumulative exp at level L with
+-- `cur` progress = 1000*(L-1)*L/2 + cur.
+Fast.expMetricRate = nil
+function Fast.expMetric()
+    local log = Fast.log
+    local e = Fast.expNow
+    local now = os.clock()
+    if not log or not e or e.lvl <= 0 then return end
+    if now - (Fast.metricAt or 0) < 20 then return end
+    local total = 1000 * (e.lvl - 1) * e.lvl / 2 + e.cur
+    local prev = Fast.metricPrev
+    if prev then
+        local dt = now - prev.at
+        local gain = total - prev.total
+        if dt > 0 and gain >= 0 then
+            local rate = gain / dt
+            Fast.expMetricRate = Fast.expMetricRate and (Fast.expMetricRate * 0.7 + rate * 0.3) or rate
+            local lvlsPerMin = (gain / (e.lvl * 1000)) / dt * 60
+            local eta = ""
+            if Fast.expMetricRate > 1000 then
+                local goalTotal = 1000 * (30000 - 1) * 30000 / 2
+                local remain = goalTotal - total
+                eta = remain > 0 and string.format(" eta30k=%.1fh", remain / Fast.expMetricRate / 3600) or " eta30k=done"
+            end
+            local mapName = "?"
+            if Fast.getMap then
+                local okM, m = pcall(Fast.getMap)
+                if okM and m then mapName = tostring(m) end
+            end
+            log("metric", string.format("%s lvl=%d rate=%.2fM/s lvls/m=%.2f total=%.2fB%s exp=%d/%d", mapName, e.lvl,
+                (Fast.expMetricRate or 0) / 1e6, lvlsPerMin, total / 1e9, eta, e.cur, e.req or 0), 0)
+        end
+    end
+    Fast.metricPrev = { lvl = e.lvl, cur = e.cur, total = total, at = now }
+    Fast.metricAt = now
 end
 
 -- Dungeon wave / goal events: ReplicatedStorage.DungeonRemote.OnClientEvent
@@ -5898,6 +5942,7 @@ task.spawn(function()
         local ok, err = pcall(Skill.hatchTick)
         if not ok then teamLog("probe-error", "hatch: " .. tostring(err)) end
         pcall(Fast.expWatch)
+        pcall(Fast.expMetric)
         task.wait(0.5)
     end
 end)
