@@ -34,7 +34,7 @@ local source = [====[--[[
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.92"
+local WIP_VERSION = "0.7.93"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -91,6 +91,9 @@ local CFG = {
     hatchReserve = 0,         -- shards kept back from auto hatch
     leaderOutGrace = 15,      -- seconds the leader must be outside the dungeon before non-leaders leave/rejoin
     autoStopTheme = "Volcano", -- leader auto-restarts the dungeon when this theme's wave 1 starts ("" = off)
+    pvpEnabled = false,       -- PvP mode (main place): chase/attack the target player
+    pvpTargetName = "Unkn0wnAlt01", -- duel target player name ("" = any non-clanmate war enemy)
+    pvpClanId = "",           -- war mode: only players with this ClanId ("" = any non-clanmate)
     clickRange = 5,           -- studs; click enemies within this range
     clickInterval = 0.15,     -- seconds between clicks
     dodgeMargin = 3,          -- extra studs beyond a hazard radius/edge to keep
@@ -146,6 +149,7 @@ if type(readfile) == "function" then
         if type(saved.privateTestEnabled) == "boolean" then privateTestEnabled = saved.privateTestEnabled end
         if type(saved.autoUpdateEnabled) == "boolean" then autoUpdateEnabled = saved.autoUpdateEnabled end
         if type(saved.autoStopTheme) == "string" and #saved.autoStopTheme <= 30 then CFG.autoStopTheme = saved.autoStopTheme end
+        if type(saved.pvpEnabled) == "boolean" then CFG.pvpEnabled = saved.pvpEnabled end
     end
 end
 local function saveSettings()
@@ -157,6 +161,7 @@ local function saveSettings()
             autoUpdateEnabled = autoUpdateEnabled, usePublicEnabled = usePublicEnabled, privateTestEnabled = privateTestEnabled,
             publicFallbackJob = publicFallbackJob, publicDeniedServer = publicDeniedServer,
             autoStopTheme = CFG.autoStopTheme,
+            pvpEnabled = CFG.pvpEnabled,
         }))
     end)
     if not ok then warn("[WIP] Could not save settings: " .. tostring(err)) end
@@ -292,14 +297,19 @@ local function scanEnemies()
     local now = os.clock()
     if Fast.enemyCache and now - Fast.enemyCacheAt < 0.08 then return Fast.enemyCache end
     local folder = Workspace:FindFirstChild(CFG.npcFolder)
-    if not folder then return {} end
-
     local list = {}
-    for _, child in ipairs(folder:GetChildren()) do
-        local hum = getHumanoid(child)
-        if hum then
-            list[#list + 1] = { model = child, humanoid = hum }
+    if folder then
+        for _, child in ipairs(folder:GetChildren()) do
+            local hum = getHumanoid(child)
+            if hum then
+                list[#list + 1] = { model = child, humanoid = hum }
+            end
         end
+    end
+    -- PvP: player target in the main place (Fast.pvpPick applies the gates)
+    if Fast.pvpPick then
+        local okP, tgt = pcall(Fast.pvpPick)
+        if okP and tgt then list[#list + 1] = tgt end
     end
     Fast.enemyCache, Fast.enemyCacheAt = list, now
     return list
@@ -912,6 +922,106 @@ Fast.onWaveStart = function(theme)
             teamLog("restart", "auto restart failed: " .. tostring(err), 0)
         end
     end)
+end
+
+-- ===== PVP TARGET (main place 5712833750 only) =====
+-- Duel target = CFG.pvpTargetName (default "Unkn0wnAlt01"); when empty any
+-- attackable non-clanmate (optionally limited to CFG.pvpClanId). Gates mirror
+-- LocalAttackHandler: ClanRules.CanDamage, SafeZoneCheck.IsProtected and the
+-- level protection (other.Level < myLevel/3 without LostProtection).
+Fast.pvpMods = nil
+function Fast.pvpLoadMods()
+    if Fast.pvpMods then return Fast.pvpMods end
+    local ok, rs = pcall(function() return game:GetService("ReplicatedStorage") end)
+    if not ok or not rs then return nil end
+    local mods = {}
+    local cs = rs:FindFirstChild("ClanShared")
+    local cr = cs and cs:FindFirstChild("ClanRules")
+    if cr then
+        local o, m = pcall(require, cr)
+        if o and type(m) == "table" then mods.clan = m end
+    end
+    local sz = rs:FindFirstChild("SafeZoneCheck")
+    if sz then
+        local o, m = pcall(require, sz)
+        if o and type(m) == "table" then mods.zone = m end
+    end
+    Fast.pvpMods = mods
+    return mods
+end
+function Fast.pvpCanDamage(pl)
+    local mods = Fast.pvpLoadMods()
+    if mods and mods.clan and type(mods.clan.CanDamage) == "function" then
+        local ok, v = pcall(mods.clan.CanDamage, LocalPlayer, pl)
+        if ok then return v == true end
+    end
+    local mine, theirs = LocalPlayer:GetAttribute("ClanId"), pl:GetAttribute("ClanId")
+    if mine and mine ~= "" and mine == theirs then
+        return LocalPlayer:GetAttribute("ClanPvP") == true and pl:GetAttribute("ClanPvP") == true
+    end
+    return true
+end
+function Fast.pvpProtected(char)
+    local mods = Fast.pvpLoadMods()
+    if mods and mods.zone and type(mods.zone.IsProtected) == "function" then
+        local ok, v = pcall(mods.zone.IsProtected, char)
+        if ok then return v == true end
+    end
+    return false
+end
+function Fast.pvpLevelProtected(pl, char)
+    if char and char:GetAttribute("LostProtection") == true then return false end
+    local ls, myLs = pl:FindFirstChild("leaderstats"), LocalPlayer:FindFirstChild("leaderstats")
+    local lv, myLv = ls and ls:FindFirstChild("Level"), myLs and myLs:FindFirstChild("Level")
+    local theirLevel = lv and tonumber(lv.Value) or 1
+    local myLevel = myLv and tonumber(myLv.Value) or 1
+    return theirLevel < myLevel / 3
+end
+-- turn our own ClanPvP on/off (ClanRequest:InvokeServer("SetPvP", {on=...}),
+-- 10 s cooldown); runs in its own thread so a slow invoke cannot block the tick
+function Fast.pvpSetClanPvp(on)
+    local now = os.clock()
+    if Fast.pvpClanAt and now - Fast.pvpClanAt < 12 then return end
+    Fast.pvpClanAt = now
+    task.spawn(function()
+        local ok, res = pcall(function()
+            local rs = game:GetService("ReplicatedStorage")
+            local cs = rs:FindFirstChild("ClanShared")
+            local rem = cs and cs:FindFirstChild("Remotes")
+            local req = rem and rem:FindFirstChild("ClanRequest")
+            if not req then return nil end
+            return req:InvokeServer("SetPvP", { on = on == true })
+        end)
+        local msg
+        if ok and type(res) == "table" then msg = tostring(res.msg or ("pvp=" .. tostring(res.pvp))) else msg = tostring(res) end
+        if Fast.log then Fast.log("pvp", "SetPvP on=" .. tostring(on == true) .. " -> " .. msg, 0) end
+    end)
+end
+function Fast.pvpPick()
+    if game.PlaceId ~= 5712833750 or not CFG.pvpEnabled then return nil end
+    local want = CFG.pvpTargetName or ""
+    local clanWant = CFG.pvpClanId or ""
+    for _, pl in ipairs(Players:GetPlayers()) do
+        if pl ~= LocalPlayer and (want == "" or pl.Name == want) then
+            local char = pl.Character
+            local hum = char and char:FindFirstChildOfClass("Humanoid")
+            if char and hum and hum.Health > 0 then
+                local canDmg = Fast.pvpCanDamage(pl)
+                local prot = Fast.pvpProtected(char)
+                local lvlProt = Fast.pvpLevelProtected(pl, char)
+                local clanOk = clanWant == "" or tostring(pl:GetAttribute("ClanId") or "") == clanWant
+                if canDmg and not prot and not lvlProt and clanOk then
+                    return { model = char, humanoid = hum, pvp = true, player = pl, name = pl.Name }
+                end
+                if Fast.log then
+                    Fast.log("pvp", string.format("%s blocked: canDmg=%s safeZone=%s lvlProt=%s clanOk=%s clanPvP me=%s them=%s",
+                        pl.Name, tostring(canDmg), tostring(prot), tostring(lvlProt), tostring(clanOk),
+                        tostring(LocalPlayer:GetAttribute("ClanPvP")), tostring(pl:GetAttribute("ClanPvP"))), 6)
+                end
+                if not canDmg and want ~= "" then Fast.pvpSetClanPvp(true) end
+            end
+        end
+    end
 end
 
 -- Position of the lobby Pet Shop pedestal (for walking there to hatch eggs: the
@@ -2988,6 +3098,15 @@ local function updateStatus()
         coordination.autoStopButton.Text = "[V] Auto-reset at: " .. (stopOn and CFG.autoStopTheme or "off")
         coordination.autoStopButton.BackgroundColor3 = stopOn and Color3.fromRGB(0, 120, 80) or Color3.fromRGB(75, 75, 75)
     end
+    if coordination.pvpButton then
+        coordination.pvpButton.Text = "[X] PvP: " .. (CFG.pvpEnabled and "ON" or "OFF")
+        coordination.pvpButton.BackgroundColor3 = CFG.pvpEnabled and Color3.fromRGB(150, 60, 60) or Color3.fromRGB(75, 75, 75)
+    end
+    if coordination.clanPvpButton then
+        local cp = LocalPlayer:GetAttribute("ClanPvP") == true
+        coordination.clanPvpButton.Text = "[C] ClanPvP: " .. (cp and "ON" or "OFF")
+        coordination.clanPvpButton.BackgroundColor3 = cp and Color3.fromRGB(0, 120, 80) or Color3.fromRGB(75, 75, 75)
+    end
 end
 
 local function initControls()
@@ -3001,7 +3120,7 @@ local function initControls()
     gui.Parent = CoreGui
 
     local panel = Instance.new("Frame")
-    panel.Size = UDim2.new(0, 480, 0, 140)
+    panel.Size = UDim2.new(0, 480, 0, 170)
     panel.Position = UDim2.new(0, 8, 0, 4)
     panel.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
     panel.BackgroundTransparency = 0.2
@@ -3128,6 +3247,29 @@ local function initControls()
         updateStatus()
     end)
     coordination.autoStopButton = autoStopButton
+    local pvpButton = Instance.new("TextButton")
+    pvpButton.Size = UDim2.new(0, 190, 0, 25)
+    pvpButton.Position = UDim2.new(0, 4, 0, 137)
+    pvpButton.Text = "[X] PvP: OFF"
+    pvpButton.TextColor3 = Color3.new(1, 1, 1)
+    pvpButton.Parent = panel
+    pvpButton.MouseButton1Click:Connect(function()
+        CFG.pvpEnabled = not CFG.pvpEnabled
+        saveSettings()
+        updateStatus()
+    end)
+    coordination.pvpButton = pvpButton
+    local clanPvpButton = Instance.new("TextButton")
+    clanPvpButton.Size = UDim2.new(0, 190, 0, 25)
+    clanPvpButton.Position = UDim2.new(0, 198, 0, 137)
+    clanPvpButton.Text = "[C] ClanPvP"
+    clanPvpButton.TextColor3 = Color3.new(1, 1, 1)
+    clanPvpButton.Parent = panel
+    clanPvpButton.MouseButton1Click:Connect(function()
+        Fast.pvpSetClanPvp(LocalPlayer:GetAttribute("ClanPvP") ~= true)
+        task.delay(1.5, updateStatus)
+    end)
+    coordination.clanPvpButton = clanPvpButton
     updateStatus()
 
     if inputConnection then inputConnection:Disconnect() end
@@ -3178,6 +3320,17 @@ local function initControls()
             cycleAutoStopTheme()
             saveSettings()
             updateStatus()
+            return
+        end
+        if input.KeyCode == Enum.KeyCode.X then
+            CFG.pvpEnabled = not CFG.pvpEnabled
+            saveSettings()
+            updateStatus()
+            return
+        end
+        if input.KeyCode == Enum.KeyCode.C then
+            Fast.pvpSetClanPvp(LocalPlayer:GetAttribute("ClanPvP") ~= true)
+            task.delay(1.5, updateStatus)
             return
         end
         if input.KeyCode == Enum.KeyCode.I then
@@ -4256,6 +4409,10 @@ local loopConnection = nil
 local walkSpeedConnection = nil
 local walkSpeedActive = true
 
+-- Track the humanoid's WalkSpeed. Do NOT force CFG.walkSpeed any more: animal
+-- variants have different WalkSpeed/JumpPower and the LeftShift sprint (char
+-- RunHandler) flips 16/30 + 55/60 - only the dungeon place (human form) keeps
+-- the old forced 30.
 local function watchWalkSpeed(character)
     if walkSpeedConnection then walkSpeedConnection:Disconnect(); walkSpeedConnection = nil end
     task.spawn(function()
@@ -4267,8 +4424,9 @@ local function watchWalkSpeed(character)
             pending = true
             task.defer(function()
                 pending = false
-                if walkSpeedActive and character == LocalPlayer.Character and humanoid.Parent
-                    and humanoid.Health > 0 and humanoid.WalkSpeed ~= CFG.walkSpeed then
+                if not walkSpeedActive or character ~= LocalPlayer.Character or not humanoid.Parent or humanoid.Health <= 0 then return end
+                Fast.liveWalkSpeed = humanoid.WalkSpeed
+                if game.PlaceId == 119326657442704 and humanoid.WalkSpeed ~= CFG.walkSpeed then
                     local ok, err = pcall(function() humanoid.WalkSpeed = CFG.walkSpeed end)
                     if not ok then warn("[WIP] Could not restore WalkSpeed: " .. tostring(err)) end
                 end
@@ -4615,7 +4773,8 @@ local function step(dt)
             return
         end
     end
-    if origin and humanoid and not emergencyDodge and isOutsideDungeon(root, pad) then
+    if origin and humanoid and not emergencyDodge and isOutsideDungeon(root, pad)
+        and not (CFG.pvpEnabled and game.PlaceId == 5712833750) then
         coordination.phase = autoDungeonEnabled and "dungeon entrance" or "unknown map; dungeon off"
         moveToDungeonPad(root, humanoid, pad, dt)
         espAccum = espAccum + dt
@@ -4679,7 +4838,7 @@ local function step(dt)
                 -- progress toward the goal (not raw travel): walking around in
                 -- place or flipping between two hazards shows no progress
                 local progress = (dodgeWatch.dgoal or dgoal) - dgoal
-                if dgoal > 3 and progress < CFG.walkSpeed * elapsed * 0.4 then
+                if dgoal > 3 and progress < (humanoid.WalkSpeed or CFG.walkSpeed) * elapsed * 0.4 then
                     if not dodgeWatch.logged then
                         dodgeWatch.logged = true
                         local vel = root.AssemblyLinearVelocity or root.Velocity
@@ -4708,7 +4867,7 @@ local function step(dt)
                             pos = Vector3.new(p.X + dodgeWatch.altDir.X * CFG.dodgeStuckStep, p.Y, p.Z + dodgeWatch.altDir.Z * CFG.dodgeStuckStep),
                         }
                     end
-                elseif progress >= CFG.walkSpeed * elapsed * 0.4 then
+                elseif progress >= (humanoid.WalkSpeed or CFG.walkSpeed) * elapsed * 0.4 then
                     dodgeWatch.logged = false
                 end
                 dodgeWatch.since, dodgeWatch.pos, dodgeWatch.dgoal = now, p, dgoal
