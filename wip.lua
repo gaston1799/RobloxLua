@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.96"
+local WIP_VERSION = "0.7.97"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -6947,6 +6947,58 @@ function Fast.probeVariants()
     end
 end
 
+-- Sprint probe: what does LeftShift (char RunHandler, ContextActionService
+-- "runAction") do to WalkSpeed / JumpPower on human, giraffe, eagle, penguin.
+-- keypress 0xA0 = LeftShift (same keypress path as the Q attack).
+function Fast.probeSprint()
+    local lines = {}
+    local function add(s) lines[#lines + 1] = tostring(s) end
+    local function flush()
+        if #lines > 0 then
+            sendProbe("sprintprobe", table.concat(lines, "\n"))
+            lines = {}
+        end
+    end
+    local function stats(tag)
+        local char = LocalPlayer.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        add(string.format("[%s] WalkSpeed=%s JumpPower=%s JumpHeight=%s", tag,
+            tostring(hum and hum.WalkSpeed), tostring(hum and hum.JumpPower), tostring(hum and hum.JumpHeight)))
+    end
+    local function pressShift()
+        if type(keypress) == "function" then
+            pcall(keypress, 0xA0)
+            task.wait(0.08)
+            pcall(keyrelease, 0xA0)
+        end
+    end
+    add("== sprint probe v" .. WIP_VERSION .. " keypress=" .. tostring(type(keypress) == "function"))
+    local okRs, rs = pcall(function() return game:GetService("ReplicatedStorage") end)
+    local ev = okRs and rs and rs:FindFirstChild("Events")
+    local spawn = ev and ev:FindFirstChild("SpawnEvent")
+    local sbr = ev and ev:FindFirstChild("SkinButtonRequest")
+    stats("human-start")
+    flush()
+    if spawn then
+        for _, t in ipairs({ { "giraffe", "giraffe1", "giraffeAnim" }, { "eagle", "eagle1", "eagleAnim" }, { "penguin", "normal_penguin", "penguinAnim" } }) do
+            pcall(function() spawn:FireServer(t[1], t[2], t[3]) end)
+            task.wait(2.0)
+            stats(t[1] .. "-nosprint")
+            pressShift()
+            task.wait(0.6)
+            stats(t[1] .. "-shift1")
+            pressShift()
+            task.wait(0.6)
+            stats(t[1] .. "-shift2")
+            flush()
+        end
+    end
+    if sbr then pcall(function() sbr:InvokeServer("Human", nil, nil) end) end
+    task.wait(1.5)
+    stats("human-again")
+    flush()
+end
+
 -- Title probe: title-related scripts/modules (name contains "title"), their
 -- decompiled sources, title-related ReplicatedStorage instances and attributes.
 function Fast.titleProbe()
@@ -7297,6 +7349,12 @@ task.delay(100, function()
     if lifecycleEnv.WipStop == stopWip and getMyIndex() == 0 then
         local ok, err = pcall(Fast.probeVariants)
         if not ok then teamLog("probe-error", "variantsprobe: " .. tostring(err)) end
+    end
+end)
+task.delay(130, function()
+    if lifecycleEnv.WipStop == stopWip and getMyIndex() == 0 then
+        local ok, err = pcall(Fast.probeSprint)
+        if not ok then teamLog("probe-error", "sprintprobe: " .. tostring(err)) end
     end
 end)
 
