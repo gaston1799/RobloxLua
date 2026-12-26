@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.98"
+local WIP_VERSION = "0.7.99"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -6966,10 +6966,11 @@ function Fast.probeSprint()
             tostring(hum and hum.WalkSpeed), tostring(hum and hum.JumpPower), tostring(hum and hum.JumpHeight)))
     end
     local function pressShift()
+        -- VK_SHIFT 0x10 (0xA0 did nothing; measured: 0x10 toggles WalkSpeed 16<->30)
         if type(keypress) == "function" then
-            pcall(keypress, 0xA0)
-            task.wait(0.08)
-            pcall(keyrelease, 0xA0)
+            pcall(keypress, 0x10)
+            task.wait(0.1)
+            pcall(keyrelease, 0x10)
         end
     end
     add("== sprint probe v" .. WIP_VERSION .. " keypress=" .. tostring(type(keypress) == "function"))
