@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.64"
+local WIP_VERSION = "0.7.65"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -506,8 +506,19 @@ function Fast.expWatch()
         local ok, desc = pcall(function() return hp:GetDescendants() end)
         if ok and type(desc) == "table" then
             for _, d in ipairs(desc) do
-                if d:IsA("TextLabel") or d:IsA("TextButton") then
+                if (d:IsA("TextLabel") or d:IsA("TextButton")) and d.Name ~= "healthText" then
                     parts[#parts + 1] = tostring(d.Name) .. "=" .. tostring(d.Text)
+                end
+            end
+        end
+    end
+    local lb = pg and pg:FindFirstChild("LevelBar")
+    if lb then
+        local ok2, desc2 = pcall(function() return lb:GetDescendants() end)
+        if ok2 and type(desc2) == "table" then
+            for _, d in ipairs(desc2) do
+                if d:IsA("TextLabel") or d:IsA("TextButton") then
+                    parts[#parts + 1] = "LB." .. tostring(d.Name) .. "=" .. tostring(d.Text)
                 end
             end
         end
