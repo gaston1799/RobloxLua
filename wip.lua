@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.97"
+local WIP_VERSION = "0.7.98"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -6999,6 +6999,45 @@ function Fast.probeSprint()
     flush()
 end
 
+-- Sprint probe 2: LeftShift keycode variants (VK_SHIFT 0x10 / LSHIFT 0xA0 /
+-- RSHIFT 0xA1) + ContextActionService "runAction" button state (title text).
+function Fast.probeSprint2()
+    local lines = {}
+    local function add(s) lines[#lines + 1] = tostring(s) end
+    local function flush()
+        if #lines > 0 then
+            sendProbe("sprintprobe2", table.concat(lines, "\n"))
+            lines = {}
+        end
+    end
+    local function stats(tag)
+        local char = LocalPlayer.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        add(string.format("[%s] WalkSpeed=%s JumpPower=%s JumpHeight=%s", tag,
+            tostring(hum and hum.WalkSpeed), tostring(hum and hum.JumpPower), tostring(hum and hum.JumpHeight)))
+    end
+    local cas = game:GetService("ContextActionService")
+    local okB, btn = pcall(function() return cas:GetButton("runAction") end)
+    local function btnText()
+        if not (okB and btn) then return "no-button" end
+        local l = btn:FindFirstChildWhichIsA("TextLabel", true)
+        return l and tostring(l.Text) or "?"
+    end
+    add("== sprint probe2 v" .. WIP_VERSION .. " keypress=" .. tostring(type(keypress) == "function") .. " runAction button=" .. tostring(okB and btn ~= nil) .. " title=" .. btnText())
+    stats("start")
+    flush()
+    for _, code in ipairs({ 0x10, 0xA0, 0xA1 }) do
+        if type(keypress) == "function" then
+            pcall(keypress, code)
+            task.wait(0.12)
+            pcall(keyrelease, code)
+        end
+        task.wait(0.6)
+        stats(string.format("after key 0x%X title=%s", code, btnText()))
+        flush()
+    end
+end
+
 -- Title probe: title-related scripts/modules (name contains "title"), their
 -- decompiled sources, title-related ReplicatedStorage instances and attributes.
 function Fast.titleProbe()
@@ -7355,6 +7394,12 @@ task.delay(130, function()
     if lifecycleEnv.WipStop == stopWip and getMyIndex() == 0 then
         local ok, err = pcall(Fast.probeSprint)
         if not ok then teamLog("probe-error", "sprintprobe: " .. tostring(err)) end
+    end
+end)
+task.delay(170, function()
+    if lifecycleEnv.WipStop == stopWip and getMyIndex() == 0 then
+        local ok, err = pcall(Fast.probeSprint2)
+        if not ok then teamLog("probe-error", "sprintprobe2: " .. tostring(err)) end
     end
 end)
 
