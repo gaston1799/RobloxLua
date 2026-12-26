@@ -34,7 +34,7 @@ local source = [====[--[[
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.91"
+local WIP_VERSION = "0.7.92"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -3505,6 +3505,7 @@ local cameraSavedFov = nil -- player FOV restored when the scripted camera is re
 local function faceWorld(pos)
     local cam = workspace.CurrentCamera
     if not cam or not pos then return end
+    Fast.lastAimAt = os.clock()
     if cam.CameraType ~= Enum.CameraType.Scriptable then
         if cameraSavedFov == nil then cameraSavedFov = cam.FieldOfView end
         cam.CameraType = Enum.CameraType.Scriptable
@@ -3928,6 +3929,7 @@ end
 -- the player's side, ~65 deg down) before the cursor aim, so the cursor ray
 -- lands on the enemy's footprint from above instead of skimming its body.
 function Skill.topDownCam(cam, root, ground)
+    Fast.lastAimAt = os.clock()
     local height = CFG.skillTopDownHeight or 26
     local flat = root and Vector3.new(root.Position.X - ground.X, 0, root.Position.Z - ground.Z) or nil
     if not flat or flat.Magnitude < 0.5 then flat = Vector3.new(0, 0, 1) end
@@ -7091,7 +7093,39 @@ track(LocalPlayer.CharacterAdded:Connect(function()
     currentMapLabelChar = nil
     watchWalkSpeed(LocalPlayer.Character)
     task.delay(0.5, function() if lifecycleEnv.WipStop == stopWip then watchDamage(LocalPlayer.Character) end end)
+    task.delay(0.5, function()
+        -- after a respawn / morph the game can lose the camera subject
+        local cam = Workspace.CurrentCamera
+        local char = LocalPlayer.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if cam and hum then
+            cam.CameraType = Enum.CameraType.Custom
+            cam.CameraSubject = hum
+        end
+    end)
 end))
+-- camera watchdog: rebuild the camera subject if the game lost it (respawn /
+-- animal morph) and release a scripted camera nobody refreshed for 3 s
+task.spawn(function()
+    while updaterActive do
+        task.wait(1)
+        local cam = Workspace.CurrentCamera
+        local char = LocalPlayer.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if cam and hum then
+            local subj = cam.CameraSubject
+            if subj == nil or (not subj:IsDescendantOf(char)) then
+                cam.CameraType = Enum.CameraType.Custom
+                cam.CameraSubject = hum
+                teamLog("camera", "subject was missing - restored to humanoid", 5)
+            elseif cam.CameraType == Enum.CameraType.Scriptable and os.clock() - (Fast.lastAimAt or 0) > 3 then
+                releaseCamera()
+                cam.CameraSubject = hum
+                teamLog("camera", "stale scriptable camera released", 5)
+            end
+        end
+    end
+end)
 startUpdater()
 ]====]
 if type(writefile) ~= "function" then
