@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.58"
+local WIP_VERSION = "0.7.59"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -358,6 +358,36 @@ end
 -- God 100k +1M). Firing low -> high leaves the highest eligible title equipped.
 Fast.titleIds = { "NoviceHunter", "AdeptHunter", "ExpertHunter", "MasterHunter",
     "Executioner", "Destroyer", "SupremeReaper", "NotoriousGladiator", "Legend", "God" }
+Fast.titleFor = { { 10, "NoviceHunter" }, { 50, "AdeptHunter" }, { 100, "ExpertHunter" }, { 500, "MasterHunter" },
+    { 1000, "Executioner" }, { 5000, "Destroyer" }, { 10000, "SupremeReaper" },
+    { 20000, "NotoriousGladiator" }, { 30000, "Legend" }, { 100000, "God" } }
+
+-- Kill count: the titles UI shows a "Kill count: X" text label; find it once
+-- (cached) and parse the first number out of its text.
+function Fast.kills()
+    local label = Fast.killLabel
+    if not (label and label.Parent) then
+        local pg = LocalPlayer:FindFirstChild("PlayerGui")
+        if not pg then return nil end
+        local ok, desc = pcall(function() return pg:GetDescendants() end)
+        if not ok or type(desc) ~= "table" then return nil end
+        for _, d in ipairs(desc) do
+            if d:IsA("TextLabel") or d:IsA("TextButton") then
+                local t = d.Text
+                if type(t) == "string" and string.find(string.lower(t), "kill count", 1, true) then
+                    Fast.killLabel = d
+                    label = d
+                    break
+                end
+            end
+        end
+    end
+    if not label then return nil end
+    local raw = string.match(tostring(label.Text), "(%d[%d,]*)")
+    if not raw then return nil end
+    raw = string.gsub(raw, ",", "")
+    return tonumber(raw)
+end
 
 function Fast.titleTick()
     -- teamLog is declared later than Fast; Fast.log is assigned after it exists
@@ -395,7 +425,22 @@ function Fast.titleTick()
     if Fast.titleDone then return end
     local ev = Fast.titleEvent
     if not ev then return end
+    local kills = Fast.kills()
+    if kills == nil then
+        -- give the kills label a few retries to appear before falling back
+        Fast.titleNoKills = (Fast.titleNoKills or 0) + 1
+        if Fast.titleNoKills < 5 then return end
+    end
     Fast.titleDone = true
+    if kills ~= nil then
+        local pickId = nil
+        for _, pair in ipairs(Fast.titleFor) do
+            if kills >= pair[1] then pickId = pair[2] end
+        end
+        log("title", string.format("kills=%d -> %s", kills, tostring(pickId)), 5)
+        if pickId then pcall(function() ev:FireServer(pickId) end) end
+        return
+    end
     log("title", "firing title ids (NoviceHunter..God)", 5)
     task.spawn(function()
         for _, id in ipairs(Fast.titleIds) do
@@ -5412,6 +5457,20 @@ function Fast.titleProbe()
     end
     local cg = pg and pg:FindFirstChild("ControlsGUI")
     if cg then
+        local kf = cg:FindFirstChild("killsframe")
+        if kf then
+            local nT = 0
+            for _, d in ipairs(kf:GetDescendants()) do
+                if d:IsA("TextLabel") or d:IsA("TextButton") then
+                    nT = nT + 1
+                    if nT <= 45 then
+                        local okF, full = pcall(function() return d:GetFullName() end)
+                        add("kfText " .. tostring(okF and full or d.Name) .. " = \"" .. tostring(d.Text) .. "\"")
+                    end
+                end
+            end
+            add("kfText count: " .. nT)
+        end
         local ctrl = {}
         for _, d in ipairs(cg:GetDescendants()) do
             if d:IsA("LuaSourceContainer") then ctrl[#ctrl + 1] = d end
