@@ -34,7 +34,7 @@ local source = [====[--[[
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.53"
+local WIP_VERSION = "0.7.54"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -5290,8 +5290,8 @@ function Fast.titleProbe()
         local okN, nm = pcall(function() return inst:GetFullName() end)
         if okN and type(nm) == "string" then
             local low = string.lower(nm)
-            if string.find(low, "title", 1, true) or string.find(low, "kill", 1, true)
-                or string.find(low, "trophy", 1, true) then
+            if string.find(low, "title", 1, true) or string.find(low, "trophy", 1, true)
+                or (string.find(low, "kill", 1, true) and not string.find(low, "skillsinrs", 1, true)) then
                 targets[#targets + 1] = { name = nm, inst = inst }
                 if #targets >= 8 then break end
             end
@@ -5346,6 +5346,65 @@ function Fast.titleProbe()
             end
         end
         add("numUI total: " .. seenNum)
+    end
+    -- leaderstats + ControlsGUI (killsframe) scripts, and hook TitleEvent payloads
+    local ls = LocalPlayer:FindFirstChild("leaderstats")
+    if ls then
+        for _, v in ipairs(ls:GetChildren()) do
+            add("leaderstats " .. tostring(v.Name) .. "=" .. tostring(v.Value))
+        end
+    end
+    local cg = pg and pg:FindFirstChild("ControlsGUI")
+    if cg then
+        local ctrl = {}
+        for _, d in ipairs(cg:GetDescendants()) do
+            if d:IsA("LuaSourceContainer") then ctrl[#ctrl + 1] = d end
+        end
+        add("ControlsGUI scripts: " .. #ctrl)
+        for i, d in ipairs(ctrl) do
+            local okF, full = pcall(function() return d:GetFullName() end)
+            local label = tostring(okF and full or d.Name)
+            add("controls script " .. label .. " [" .. tostring(d.ClassName) .. "]")
+            if i <= 4 then
+                local src2 = nil
+                if type(getBytecode) == "function" then
+                    local okB, bytes = pcall(getBytecode, d)
+                    if okB and type(bytes) == "string" and #bytes > 0 and type(decompileFn) == "function" then
+                        local okD, text = pcall(decompileFn, bytes)
+                        if okD and type(text) == "string" and #text > 0 then src2 = text end
+                    end
+                end
+                if not src2 and type(decompileFn) == "function" then
+                    local okD, text = pcall(decompileFn, d)
+                    if okD and type(text) == "string" and #text > 0 then src2 = text end
+                end
+                if src2 then
+                    local cap2 = 26000
+                    if #src2 > cap2 then src2 = src2:sub(1, cap2) .. "\n...[truncated]" end
+                    add("== " .. label .. " source (" .. tostring(#src2) .. " chars)\n" .. src2)
+                else
+                    add("decompile unavailable: " .. label)
+                end
+            end
+        end
+    end
+    local okEv, rsEv = pcall(function() return game:GetService("ReplicatedStorage") end)
+    if okEv and rsEv then
+        local evs = rsEv:FindFirstChild("Events")
+        local te = evs and evs:FindFirstChild("TitleEvent")
+        if te and not Fast.titleEventHooked then
+            Fast.titleEventHooked = true
+            pcall(function()
+                te.OnClientEvent:Connect(function(...)
+                    local now = os.clock()
+                    if now - (Fast.titleEventAt or 0) < 1 then return end
+                    Fast.titleEventAt = now
+                    local parts = {}
+                    for i = 1, select("#", ...) do parts[#parts + 1] = tostring((select(i, ...))) end
+                    teamLog("titleevent", table.concat(parts, " | "), 1)
+                end)
+            end)
+        end
     end
     sendProbe("titleprobe", table.concat(lines, "\n"))
 end
