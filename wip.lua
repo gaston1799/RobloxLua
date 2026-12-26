@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.78"
+local WIP_VERSION = "0.7.79"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -457,6 +457,26 @@ function Fast.titleTick()
         -- give the kills label a few retries to appear before falling back
         Fast.titleNoKills = (Fast.titleNoKills or 0) + 1
         if Fast.titleNoKills < 5 then return end
+    end
+    -- HP check first: setting a title resets Health to 100, so never fire
+    -- TitleEvent when the equipped title already gives the target bonus HP.
+    -- base MaxHealth = 100 + Level * 20; the excess is the title bonus.
+    local pickId = nil
+    if kills ~= nil then
+        for _, pair in ipairs(Fast.titleFor) do
+            if kills >= pair[1] then pickId = pair[2] end
+        end
+    end
+    local detected, bonus = Fast.titleFromHp()
+    local bonusFor = { Executioner = 25000, Destroyer = 50000, SupremeReaper = 100000,
+        NotoriousGladiator = 250000, Legend = 500000, God = 1000000 }
+    local targetBonus = pickId and (bonusFor[pickId] or 0) or 1000000
+    if detected and bonus and targetBonus > 0 and bonus >= targetBonus - 1000 then
+        Fast.titleDone = true
+        Fast.currentTitle = detected
+        log("title", string.format("already %s (target %s kills=%s bonus=%d) - not re-firing",
+            detected, tostring(pickId or "God"), tostring(kills), bonus), 5)
+        return
     end
     Fast.titleDone = true
     task.spawn(function()
