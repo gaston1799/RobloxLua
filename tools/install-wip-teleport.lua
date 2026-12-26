@@ -34,7 +34,7 @@ local source = [====[--[[
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.103"
+local WIP_VERSION = "0.7.104"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -3481,7 +3481,11 @@ local function initControls()
             return
         end
         if input.KeyCode == Enum.KeyCode.T then
-            if coordination.cyclePvpTarget then coordination.cyclePvpTarget() end
+            teamLog("pvp", "T key (cur=" .. tostring(CFG.pvpTargetName or "") .. ")", 0)
+            local okT, errT = pcall(function()
+                if coordination.cyclePvpTarget then coordination.cyclePvpTarget() end
+            end)
+            if not okT then teamLog("pvp", "cycle error: " .. tostring(errT), 0) end
             return
         end
         if input.KeyCode == Enum.KeyCode.I then
