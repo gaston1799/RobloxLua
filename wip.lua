@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.95"
+local WIP_VERSION = "0.7.96"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -6871,6 +6871,82 @@ function Fast.probePvp4()
     end
 end
 
+-- Variants probe: owned skin codes (skinStats / skinStats2 / otherstats) and,
+-- with the WalkSpeed forcing removed in the main place, the real Humanoid
+-- WalkSpeed/JumpPower/JumpHeight of a few Giraffe / Eagle / Penguin variants
+-- (normal + gamepass), then restores the human form.
+function Fast.probeVariants()
+    local lines = {}
+    local function add(s) lines[#lines + 1] = tostring(s) end
+    local function flush()
+        if #lines > 0 then
+            sendProbe("variantsprobe", table.concat(lines, "\n"))
+            lines = {}
+        end
+    end
+    add("== variants probe v" .. WIP_VERSION .. " place=" .. tostring(game.PlaceId))
+    local function dumpFolder(obj, tag)
+        if not obj then add(tag .. ": missing") return end
+        local names = {}
+        for _, c in ipairs(obj:GetChildren()) do
+            names[#names + 1] = c.Name .. "=" .. tostring(c.Value)
+        end
+        add(tag .. "(" .. #names .. "): " .. table.concat(names, ","))
+    end
+    dumpFolder(LocalPlayer:FindFirstChild("skinStats"), "skinStats")
+    dumpFolder(LocalPlayer:FindFirstChild("skinStats2"), "skinStats2")
+    local os_ = LocalPlayer:FindFirstChild("otherstats")
+    if os_ then
+        local parts = {}
+        for _, c in ipairs(os_:GetChildren()) do
+            local v = ""
+            if c:IsA("ValueBase") then v = tostring(c.Value) end
+            parts[#parts + 1] = c.Name .. "=" .. v
+        end
+        add("otherstats: " .. table.concat(parts, " | "))
+    else
+        add("otherstats: missing")
+    end
+    flush()
+    local okRs, rs = pcall(function() return game:GetService("ReplicatedStorage") end)
+    local ev = okRs and rs and rs:FindFirstChild("Events")
+    local spawn = ev and ev:FindFirstChild("SpawnEvent")
+    local sbr = ev and ev:FindFirstChild("SkinButtonRequest")
+    if spawn then
+        local tests = {
+            { "giraffe", "giraffe1", "giraffeAnim" },
+            { "giraffe", "giraffe2", "giraffeAnim" },
+            { "giraffe", "gamepass1", "giraffe2Anim" },
+            { "eagle", "eagle1", "eagleAnim" },
+            { "eagle", "eagle2", "eagleAnim" },
+            { "eagle", "gamepass1", "eagle2Anim" },
+            { "penguin", "normal_penguin", "penguinAnim" },
+            { "penguin", "cowboy_penguin", "penguinAnim" },
+            { "penguin", "gamepass1", "premPenguinAnim" },
+        }
+        for _, t in ipairs(tests) do
+            pcall(function() spawn:FireServer(t[1], t[2], t[3]) end)
+            task.wait(2.0)
+            local char = LocalPlayer.Character
+            local hum = char and char:FindFirstChildOfClass("Humanoid")
+            local hm = char and char:FindFirstChild("hasMorph")
+            local hu = char and char:FindFirstChild("Human")
+            add(string.format("[%s/%s] WalkSpeed=%s JumpPower=%s JumpHeight=%s hasMorph=%s Human=%s", t[1], t[2],
+                tostring(hum and hum.WalkSpeed), tostring(hum and hum.JumpPower), tostring(hum and hum.JumpHeight),
+                tostring(hm and hm.Value), tostring(hu and hu.Value)))
+            flush()
+        end
+        if sbr then
+            local ok, res = pcall(function() return sbr:InvokeServer("Human", nil, nil) end)
+            add("restore human -> " .. tostring(ok and res or res))
+        end
+        flush()
+    else
+        add("SpawnEvent not found")
+        flush()
+    end
+end
+
 -- Title probe: title-related scripts/modules (name contains "title"), their
 -- decompiled sources, title-related ReplicatedStorage instances and attributes.
 function Fast.titleProbe()
@@ -7215,6 +7291,12 @@ task.delay(94, function()
     if lifecycleEnv.WipStop == stopWip and getMyIndex() == 0 then
         local ok, err = pcall(Fast.probePvp4)
         if not ok then teamLog("probe-error", "pvp4probe: " .. tostring(err)) end
+    end
+end)
+task.delay(100, function()
+    if lifecycleEnv.WipStop == stopWip and getMyIndex() == 0 then
+        local ok, err = pcall(Fast.probeVariants)
+        if not ok then teamLog("probe-error", "variantsprobe: " .. tostring(err)) end
     end
 end)
 
