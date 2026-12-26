@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.74"
+local WIP_VERSION = "0.7.75"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -599,6 +599,22 @@ function Fast.expMetric()
     Fast.metricAt = now
 end
 
+-- Kill-XP metric: sums DungeonRemote killxp payloads (every kill's xp) and logs
+-- kills / exp / rate every 20 s. Gives an exp rate that does not depend on the
+-- Experience label updating (that label stops changing in the late maps).
+function Fast.killXpMetric()
+    local log = Fast.log
+    local now = os.clock()
+    if not log or now - (Fast.kxpAt or 0) < 20 then return end
+    local sum, count = Fast.killXpSum or 0, Fast.killXpCount or 0
+    local dk, dc = sum - (Fast.kxpSum or 0), count - (Fast.kxpCount or 0)
+    if Fast.kxpAt and (dk > 0 or dc > 0) then
+        local dt = now - Fast.kxpAt
+        log("killxp", string.format("kills=%d xp=%d rate=%.2fM/s last=%d", dc, dk, dk / dt / 1e6, Fast.killXpLast or 0), 0)
+    end
+    Fast.kxpSum, Fast.kxpCount, Fast.kxpAt = sum, count, now
+end
+
 -- Dungeon wave / goal events: ReplicatedStorage.DungeonRemote.OnClientEvent
 -- payload (see game-scripts/DungeonClient.lua):
 --   {t="wave", theme, wave, total, left, boss}   wave start
@@ -644,6 +660,14 @@ function Fast.hookDungeon()
                 if Fast.log then Fast.log("goal", tostring(p.text), 0.5) end
             elseif t == "break" then
                 d.goal = nil
+            elseif t == "killxp" then
+                -- per-kill exp popup (DungeonClient killPopup(p26.xp, p26.p))
+                local kx = tonumber(p.xp) or 0
+                Fast.killXpSum = (Fast.killXpSum or 0) + kx
+                Fast.killXpCount = (Fast.killXpCount or 0) + 1
+                Fast.killXpLast = kx
+            elseif t == "reward" then
+                Fast.rewardXp = (Fast.rewardXp or 0) + (tonumber(p.xp) or 0)
             elseif t == "end" then
                 d.goal = nil
                 if Fast.log then
@@ -5942,6 +5966,7 @@ task.spawn(function()
         if not ok then teamLog("probe-error", "hatch: " .. tostring(err)) end
         pcall(Fast.expWatch)
         pcall(Fast.expMetric)
+        pcall(Fast.killXpMetric)
         task.wait(0.5)
     end
 end)
