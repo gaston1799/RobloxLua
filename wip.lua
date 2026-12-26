@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.94"
+local WIP_VERSION = "0.7.95"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -93,6 +93,7 @@ local CFG = {
     pvpEnabled = false,       -- PvP mode (main place): chase/attack the target player
     pvpTargetName = "Unkn0wnAlt01", -- duel target player name ("" = any non-clanmate war enemy)
     pvpClanId = "",           -- war mode: only players with this ClanId ("" = any non-clanmate)
+    pvpUseKey = true,         -- PvP: press Q (game's own attack path + animation) instead of calling FireAttack directly
     clickRange = 5,           -- studs; click enemies within this range
     clickInterval = 0.15,     -- seconds between clicks
     dodgeMargin = 3,          -- extra studs beyond a hazard radius/edge to keep
@@ -3637,7 +3638,9 @@ local function doAttack(enemy, root)
     if not Combat.inMeleeBox(enemy, root) then return end
     local now = os.clock()
     if now - Combat.last < CFG.attackInterval then return end
-    if mods and mods.fireAttack then
+    -- PvP target: press Q so the game's own attack path runs (animation + the
+    -- same FireAttack); direct module calls are used for PvE only
+    if mods and mods.fireAttack and not (enemy.pvp and CFG.pvpUseKey) then
         Combat.counter = Combat.counter % 60 + 1
         Combat.last = now
         -- 6th argument true skips the AutoAttack icon deselect the Q action does
