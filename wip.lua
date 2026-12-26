@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.49"
+local WIP_VERSION = "0.7.50"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -739,7 +739,26 @@ local function startCoordination()
                         coordination.privateTest = not not testing
                         coordination.launchPrivate = nil
                         if lobby then coordination.leaveDungeon = false end
-                        if (autoDungeonEnabled or testing) and lobby and coordination.allPresent then
+                        if (autoDungeonEnabled or testing) and lobby and coordination.allPresent
+                            and LocalPlayer.UserId ~= remoteLeader and leader and leader.debug
+                            and leader.debug.inDungeon == true and leader.place ~= game.PlaceId
+                            and leader.ready and loaded then
+                            -- The leader is already inside a dungeon instance: join them there
+                            -- instead of waiting in the lobby forever.
+                            coordination.routeJob = leader.job
+                            coordination.routeStatus = "Following leader into the dungeon"
+                            if os.clock() - lastJoinAttempt >= 30 then
+                                lastJoinAttempt = os.clock()
+                                coordination.joinStatus = "Joining leader's dungeon"
+                                local okJ, joinErr = pcall(function()
+                                    TeleportService:TeleportToPlaceInstance(leader.place, leader.job, LocalPlayer)
+                                end)
+                                if not okJ then
+                                    coordination.joinStatus = "Join failed: " .. tostring(joinErr)
+                                    reportTeleportFailure("Error", joinErr)
+                                end
+                            end
+                        elseif (autoDungeonEnabled or testing) and lobby and coordination.allPresent then
                             local leaderSettingsReady = LocalPlayer.UserId == remoteLeader
                                 or (leader and leader.debug and type(leader.debug.allowPublic) == "boolean")
                             local allowPublic = LocalPlayer.UserId == remoteLeader and usePublicEnabled
