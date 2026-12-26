@@ -34,7 +34,7 @@ local source = [====[--[[
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.50"
+local WIP_VERSION = "0.7.51"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -953,7 +953,20 @@ local function startCoordination()
                                     coordination.leaveDungeon = true
                                     coordination.routeStatus = "Leader is outside the dungeon; leaving the dungeon"
                                 end
+                            elseif LocalPlayer.UserId == remoteLeader and state.all_ready ~= true and loaded and heartbeat then
+                                -- Leader is in a dungeon while some teammates are not in this same
+                                -- instance (e.g. waiting in the lobby). A dungeon that is already
+                                -- running cannot be joined, so after a short grace the leader
+                                -- leaves to regroup in the lobby instead of staying alone.
+                                coordination.aloneSince = coordination.aloneSince or os.clock()
+                                if os.clock() - coordination.aloneSince >= (CFG.leaderOutGrace or 15) then
+                                    coordination.leaveDungeon = true
+                                    coordination.routeStatus = "Team not in this dungeon; leaving to regroup"
+                                else
+                                    coordination.leaveDungeon = false
+                                end
                             else
+                                coordination.aloneSince = nil
                                 coordination.leaveDungeon = false
                             end
                         elseif not autoDungeonEnabled and not testing then
