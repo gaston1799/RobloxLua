@@ -34,7 +34,7 @@ local source = [====[--[[
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.54"
+local WIP_VERSION = "0.7.55"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -350,6 +350,52 @@ function Fast.focusEnemy(list, pos)
         end
     end
     return best
+end
+
+-- Auto title: the titles UI (PlayerGui.ControlsGUI.killsframe.LocalScript) fires
+-- ReplicatedStorage.Events.TitleEvent with a title id; titles are kill-count
+-- milestones granting bonus HP (Executioner 1k +25k, Destroyer 5k +50k,
+-- SupremeReaper 10k +100k, NotoriousGladiator 20k +250k, Legend 30k +500k,
+-- God 100k +1M). Firing low -> high leaves the highest eligible title equipped.
+Fast.titleIds = { "NoviceHunter", "AdeptHunter", "ExpertHunter", "MasterHunter",
+    "Executioner", "Destroyer", "SupremeReaper", "NotoriousGladiator", "Legend", "God" }
+
+function Fast.titleTick()
+    if not Fast.titleEvent then
+        local ok, ev = pcall(function()
+            local rs = game:GetService("ReplicatedStorage")
+            local e = rs:FindFirstChild("Events")
+            return e and e:FindFirstChild("TitleEvent")
+        end)
+        if not (ok and ev) then return end
+        Fast.titleEvent = ev
+    end
+    if not Fast.titleEventHooked then
+        Fast.titleEventHooked = true
+        local ev = Fast.titleEvent
+        pcall(function()
+            ev.OnClientEvent:Connect(function(...)
+                local now = os.clock()
+                if now - (Fast.titleEventAt or 0) < 1 then return end
+                Fast.titleEventAt = now
+                local parts = {}
+                for i = 1, select("#", ...) do parts[#parts + 1] = tostring((select(i, ...))) end
+                teamLog("titleevent", table.concat(parts, " | "), 1)
+            end)
+        end)
+    end
+    if Fast.titleDone then return end
+    local ev = Fast.titleEvent
+    if not ev then return end
+    Fast.titleDone = true
+    task.spawn(function()
+        for _, id in ipairs(Fast.titleIds) do
+            if not updaterActive then break end
+            pcall(function() ev:FireServer(id) end)
+            task.wait(0.8)
+        end
+        teamLog("title", "title attempts done (up to God)", 5)
+    end)
 end
 
 -- Boss FX payload probe: logs a compact summary of each BossFX / BossFXFast
@@ -5554,6 +5600,7 @@ task.spawn(function()
     while updaterActive do
         local ok, err = pcall(Skill.hatchTick)
         if not ok then teamLog("probe-error", "hatch: " .. tostring(err)) end
+        pcall(Fast.titleTick)
         task.wait(0.5)
     end
 end)
