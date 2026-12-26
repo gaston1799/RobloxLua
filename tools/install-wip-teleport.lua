@@ -34,7 +34,7 @@ local source = [====[--[[
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.72"
+local WIP_VERSION = "0.7.73"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -1250,14 +1250,28 @@ local function startCoordination()
                             coordination.routeStatus = nil
                         end
                         -- Restart-dungeon request: while pending and not yet back in
-                        -- the lobby, force the leave-dungeon goal (entrance pad).
+                        -- the lobby, force the leave-dungeon goal (entrance pad) or,
+                        -- when the dungeon place has no entrance pad, teleport out.
                         if coordination.restartUntil then
                             if os.clock() >= coordination.restartUntil or lobby then
                                 coordination.restartUntil = nil
                                 if lobby then coordination.leaveDungeon = false end
                             else
-                                coordination.leaveDungeon = true
-                                coordination.routeStatus = "Restart: leaving dungeon"
+                                local rpad = dungeonEntrancePart and dungeonEntrancePart()
+                                if rpad then
+                                    coordination.leaveDungeon = true
+                                    coordination.routeStatus = "Restart: leaving dungeon"
+                                else
+                                    coordination.leaveDungeon = false
+                                    coordination.routeStatus = "Restart: teleporting out"
+                                    if not coordination.restartTeleportAt or os.clock() - coordination.restartTeleportAt >= 15 then
+                                        coordination.restartTeleportAt = os.clock()
+                                        local okR, errR = pcall(function()
+                                            TeleportService:Teleport(5712833750, LocalPlayer)
+                                        end)
+                                        teamLog("restart", "teleport out to lobby: " .. (okR and "requested" or tostring(errR)), 0)
+                                    end
+                                end
                             end
                         end
                     else
