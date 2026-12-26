@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.76"
+local WIP_VERSION = "0.7.77"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -4004,6 +4004,9 @@ function Skill.hatchTick()
     local now = os.clock()
     if now - (Skill.hatchAt or 0) < (CFG.hatchInterval or 1.5) then return end
     Skill.hatchAt = now
+    -- only in the main (lobby) place: in the dungeon place PetShop.Hatch can
+    -- yield forever and block the caller
+    if game.PlaceId ~= 5712833750 then return end
     Skill.load()
     local okRs, rs = pcall(function() return game:GetService("ReplicatedStorage") end)
     local shop = okRs and rs and rs:FindFirstChild("PetShop") or nil
@@ -6022,6 +6025,14 @@ task.spawn(function()
     while updaterActive do
         local ok, err = pcall(Skill.hatchTick)
         if not ok then teamLog("probe-error", "hatch: " .. tostring(err)) end
+        task.wait(0.5)
+    end
+end)
+-- exp / metric loop: own thread, so a slow hatch InvokeServer cannot stop the
+-- exp watch (already seen: hatch in the dungeon hung and froze the whole loop)
+task.spawn(function()
+    task.wait(6)
+    while updaterActive do
         pcall(Fast.expWatch)
         pcall(Fast.expMetric)
         pcall(Fast.killXpMetric)
