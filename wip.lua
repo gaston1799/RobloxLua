@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.89"
+local WIP_VERSION = "0.7.90"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -842,6 +842,7 @@ local coordination = { url = "", token = "", status = "Not connected", ready = f
 local coordinationFile = "robloxlua-team-config.json"
 local teamEnv = type(getgenv) == "function" and getgenv() or _G
 coordination.waitForTeam = teamEnv.WipPreviousJob ~= nil
+coordination.waitForTeamAt = os.clock()
 local lastJoinAttempt = 0
 local dungeonEntrancePart, isOutsideDungeon
 local coordinationGeneration = (teamEnv.WipCoordinationGeneration or 0) + 1
@@ -4548,6 +4549,11 @@ local function step(dt)
         end
     end
 
+    -- wait-for-team after teleport must not block forever when a roster member is
+    -- elsewhere (e.g. a PvP/probe account): clear it after 25 s
+    if coordination.waitForTeam and coordination.waitForTeamAt and os.clock() - coordination.waitForTeamAt > 25 then
+        coordination.waitForTeam = false
+    end
     if not botEnabled or (not emergencyDodge and coordination.waitForTeam and coordination.url ~= "" and coordination.token ~= "") then
         coordination.phase = not botEnabled and "bot paused" or "waiting for team after teleport"
         hideArrow()
