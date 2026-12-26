@@ -34,7 +34,7 @@ local source = [====[--[[
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.57"
+local WIP_VERSION = "0.7.58"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -371,7 +371,7 @@ function Fast.titleTick()
             return e and e:FindFirstChild("TitleEvent")
         end)
         if not (ok and ev) then
-            if os.clock() - (Fast.titleDiagAt or 0) > 15 then
+            if not Fast.titleDiagAt or os.clock() - Fast.titleDiagAt > 15 then
                 Fast.titleDiagAt = os.clock()
                 log("title-diag", "TitleEvent not found yet (ok=" .. tostring(ok) .. " ev=" .. tostring(ev) .. ")", 15)
             end
@@ -5611,9 +5611,16 @@ task.spawn(function()
     while updaterActive do
         local ok, err = pcall(Skill.hatchTick)
         if not ok then teamLog("probe-error", "hatch: " .. tostring(err)) end
+        task.wait(0.5)
+    end
+end)
+-- title loop: own thread so a slow hatch/Query cannot delay the title attempts
+task.spawn(function()
+    task.wait(8)
+    while updaterActive and not Fast.titleDone do
         local okT, errT = pcall(Fast.titleTick)
         if not okT then teamLog("probe-error", "title: " .. tostring(errT)) end
-        task.wait(0.5)
+        task.wait(2)
     end
 end)
 pcall(Fast.probeBossFx)
