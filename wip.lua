@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.77"
+local WIP_VERSION = "0.7.78"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -5720,6 +5720,80 @@ local function runGrassProbe()
     sendProbe("grassprobe", table.concat(lines, "\n"))
 end
 
+-- Mainland grass probe 3 (live, while the bots wait in the main place):
+-- encounter attrs, the patch the bot stands in / nearest patches (ellipse test
+-- in patch-local space with Yaw), and one raw patch sample.
+function Fast.probeGrass3()
+    local lines = {}
+    local function add(s) lines[#lines + 1] = tostring(s) end
+    add("== grass probe3 v" .. WIP_VERSION .. " place=" .. tostring(game.PlaceId) .. " job=" .. tostring(game.JobId))
+    local char = LocalPlayer.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local px, py, pz = 0, 0, 0
+    if root then px, py, pz = root.Position.X, root.Position.Y, root.Position.Z end
+    add(string.format("root=(%.0f,%.0f,%.0f) moveDir=%.2f floor=%s seat=%s", px, py, pz,
+        hum and hum.MoveDirection.Magnitude or -1, tostring(hum and hum.FloorMaterial), tostring(hum and hum.SeatPart)))
+    local now = workspace:GetServerTimeNow()
+    local readyAt = LocalPlayer:GetAttribute("PetEncounterReadyAt")
+    add("attrs: PetEncounter=" .. tostring(LocalPlayer:GetAttribute("PetEncounter"))
+        .. " readyAt=" .. tostring(readyAt) .. " ready=" .. tostring(readyAt == nil or readyAt <= now)
+        .. " GrassQuality=" .. tostring(LocalPlayer:GetAttribute("GrassQuality"))
+        .. " Pet=" .. tostring(LocalPlayer:GetAttribute("Pet"))
+        .. " serverTime=" .. string.format("%.1f", now))
+    local okRs, rs = pcall(function() return game:GetService("ReplicatedStorage") end)
+    local pg = okRs and rs and rs:FindFirstChild("PetGrass")
+    add("PetGrass: " .. (pg and "found" or "missing"))
+    if pg then
+        local enc = pg:FindFirstChild("Encounter")
+        local lh = pg:FindFirstChild("LocalHit")
+        add("Encounter=" .. tostring(enc and enc.ClassName) .. " LocalHit=" .. tostring(lh and lh.ClassName))
+        local patches = pg:FindFirstChild("Patches")
+        local rows, insideNow = {}, {}
+        if patches then
+            for _, p in ipairs(patches:GetChildren()) do
+                local c = p:GetAttribute("Center")
+                local r = p:GetAttribute("Radii")
+                local yaw = tonumber(p:GetAttribute("Yaw")) or 0
+                if typeof(c) == "Vector3" and r and r.X then
+                    local dx, dz = px - c.X, pz - c.Z
+                    local cs, sn = math.cos(yaw), math.sin(yaw)
+                    local lx = dx * cs + dz * sn
+                    local lz = -dx * sn + dz * cs
+                    local norm = (lx / r.X) ^ 2 + (lz / r.Y) ^ 2
+                    local d = math.sqrt(dx * dx + dz * dz)
+                    rows[#rows + 1] = { name = p.Name, d = d, norm = norm, biome = p:GetAttribute("Biome") }
+                    if norm <= 1 then insideNow[#insideNow + 1] = string.format("%s norm=%.2f", p.Name, norm) end
+                end
+            end
+        end
+        table.sort(rows, function(a, b) return a.d < b.d end)
+        add("patches=" .. #rows .. " insideNow=" .. (#insideNow > 0 and table.concat(insideNow, ", ") or "none"))
+        for i = 1, math.min(#rows, 8) do
+            local row = rows[i]
+            add(string.format("near %s biome=%s dist=%.0f norm=%.2f", row.name, tostring(row.biome), row.d, row.norm))
+        end
+        if patches then
+            local first = patches:GetChildren()[1]
+            if first then
+                local c, r = first:GetAttribute("Center"), first:GetAttribute("Radii")
+                add("sample " .. first.Name .. " Center=" .. typeof(c) .. ":" .. tostring(c)
+                    .. " Radii=" .. typeof(r) .. ":" .. tostring(r)
+                    .. " Yaw=" .. tostring(first:GetAttribute("Yaw"))
+                    .. " Value=" .. string.sub(tostring(first:IsA("StringValue") and first.Value or ""), 1, 200))
+            end
+        end
+    end
+    local wsNames = {}
+    for _, c in ipairs(Workspace:GetChildren()) do
+        local n = tostring(c.Name)
+        local ln = n:lower()
+        if ln:find("grass") or ln:find("tuft") then wsNames[#wsNames + 1] = n end
+    end
+    add("Workspace grass parts: " .. (#wsNames > 0 and table.concat(wsNames, ",") or "none"))
+    sendProbe("grassprobe3", table.concat(lines, "\n"))
+end
+
 -- Title probe: title-related scripts/modules (name contains "title"), their
 -- decompiled sources, title-related ReplicatedStorage instances and attributes.
 function Fast.titleProbe()
@@ -6016,6 +6090,12 @@ task.delay(46, function()
     if lifecycleEnv.WipStop == stopWip and getMyIndex() == 0 then
         local ok, err = pcall(Fast.titleProbe)
         if not ok then teamLog("probe-error", "titleprobe: " .. tostring(err)) end
+    end
+end)
+task.delay(50, function()
+    if lifecycleEnv.WipStop == stopWip and getMyIndex() == 0 then
+        local ok, err = pcall(Fast.probeGrass3)
+        if not ok then teamLog("probe-error", "grassprobe3: " .. tostring(err)) end
     end
 end)
 
