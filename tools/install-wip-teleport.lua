@@ -34,7 +34,7 @@ local source = [====[--[[
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.100"
+local WIP_VERSION = "0.7.101"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -151,6 +151,7 @@ if type(readfile) == "function" then
         if type(saved.autoUpdateEnabled) == "boolean" then autoUpdateEnabled = saved.autoUpdateEnabled end
         if type(saved.autoStopTheme) == "string" and #saved.autoStopTheme <= 30 then CFG.autoStopTheme = saved.autoStopTheme end
         if type(saved.pvpEnabled) == "boolean" then CFG.pvpEnabled = saved.pvpEnabled end
+        if type(saved.pvpTargetName) == "string" and #saved.pvpTargetName <= 60 then CFG.pvpTargetName = saved.pvpTargetName end
     end
 end
 local function saveSettings()
@@ -163,6 +164,7 @@ local function saveSettings()
             publicFallbackJob = publicFallbackJob, publicDeniedServer = publicDeniedServer,
             autoStopTheme = CFG.autoStopTheme,
             pvpEnabled = CFG.pvpEnabled,
+            pvpTargetName = CFG.pvpTargetName,
         }))
     end)
     if not ok then warn("[WIP] Could not save settings: " .. tostring(err)) end
@@ -3127,6 +3129,10 @@ local function updateStatus()
         coordination.clanPvpButton.Text = "[C] ClanPvP: " .. (cp and "ON" or "OFF")
         coordination.clanPvpButton.BackgroundColor3 = cp and Color3.fromRGB(0, 120, 80) or Color3.fromRGB(75, 75, 75)
     end
+    if coordination.pvpTargetButton then
+        local nm = CFG.pvpTargetName or ""
+        coordination.pvpTargetButton.Text = "[T] Target: " .. (nm ~= "" and nm or "any enemy")
+    end
 end
 
 local function initControls()
@@ -3140,7 +3146,7 @@ local function initControls()
     gui.Parent = CoreGui
 
     local panel = Instance.new("Frame")
-    panel.Size = UDim2.new(0, 480, 0, 170)
+    panel.Size = UDim2.new(0, 480, 0, 200)
     panel.Position = UDim2.new(0, 8, 0, 4)
     panel.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
     panel.BackgroundTransparency = 0.2
@@ -3290,6 +3296,36 @@ local function initControls()
         task.delay(1.5, updateStatus)
     end)
     coordination.clanPvpButton = clanPvpButton
+    local function cyclePvpTarget()
+        local names = { "" }
+        for _, pl in ipairs(Players:GetPlayers()) do
+            if pl ~= LocalPlayer then names[#names + 1] = pl.Name end
+        end
+        table.sort(names, function(a, b)
+            if a == "" then return true end
+            if b == "" then return false end
+            return a < b
+        end)
+        local cur = CFG.pvpTargetName or ""
+        local idx = 1
+        for i, n in ipairs(names) do
+            if n == cur then idx = i end
+        end
+        CFG.pvpTargetName = names[idx % #names + 1]
+        saveSettings()
+        updateStatus()
+    end
+    coordination.cyclePvpTarget = cyclePvpTarget
+    local pvpTargetButton = Instance.new("TextButton")
+    pvpTargetButton.Size = UDim2.new(0, 190, 0, 25)
+    pvpTargetButton.Position = UDim2.new(0, 4, 0, 165)
+    pvpTargetButton.Text = "[T] Target: ..."
+    pvpTargetButton.TextColor3 = Color3.new(1, 1, 1)
+    pvpTargetButton.Parent = panel
+    pvpTargetButton.MouseButton1Click:Connect(function()
+        cyclePvpTarget()
+    end)
+    coordination.pvpTargetButton = pvpTargetButton
     updateStatus()
 
     if inputConnection then inputConnection:Disconnect() end
@@ -3351,6 +3387,10 @@ local function initControls()
         if input.KeyCode == Enum.KeyCode.C then
             Fast.pvpSetClanPvp(LocalPlayer:GetAttribute("ClanPvP") ~= true)
             task.delay(1.5, updateStatus)
+            return
+        end
+        if input.KeyCode == Enum.KeyCode.T then
+            if coordination.cyclePvpTarget then coordination.cyclePvpTarget() end
             return
         end
         if input.KeyCode == Enum.KeyCode.I then
