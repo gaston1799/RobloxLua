@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.51"
+local WIP_VERSION = "0.7.52"
 
 -- ===== CONFIG =====
 local CFG = {

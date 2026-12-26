@@ -1,4 +1,4 @@
-"""Small LAN rendezvous for the WIP Roblox team. Set WIP_TEAM_TOKEN before launch."""
+﻿"""Small LAN rendezvous for the WIP Roblox team. Set WIP_TEAM_TOKEN before launch."""
 import argparse
 import hmac
 import json
@@ -21,7 +21,7 @@ private_lists = {}  # (place, user id) -> complete, temporary list; never contai
 PRIVATE_LIST_TTL = 660
 logs = []  # recent diagnostic log entries from the bots (bounded ring buffer)
 log_seq = 0
-LOG_LIMIT = 500
+LOG_LIMIT = 4000
 LOG_TEXT_LIMIT = 8000
 
 
@@ -263,3 +263,4 @@ if __name__ == "__main__":
         parser.error("set WIP_TEAM_TOKEN to a shared secret of at least 16 characters")
     print(f"Team coordinator listening on {args.host}:{args.port}", flush=True)
     ThreadingHTTPServer((args.host, args.port), Handler).serve_forever()
+
