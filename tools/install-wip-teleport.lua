@@ -34,7 +34,7 @@ local source = [====[--[[
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.66"
+local WIP_VERSION = "0.7.67"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -537,12 +537,18 @@ function Fast.expWatch()
     if now - (Fast.expAt or 0) < 1 then return end
     Fast.expSig = sig
     Fast.expAt = now
-    -- concise view: level, Experience "cur/required", attack, coins
+    -- concise view: position (x identifies the map), level, Experience
+    -- "cur/required", attack, coins
     local expPair = string.match(sig, "LB%.Experience=([%d/]+)") or "?"
     local lvl = string.match(sig, "ls%.Level=(%d+)") or "?"
     local atk = string.match(sig, "attackText=(%d+)") or "?"
     local coin = string.match(sig, "coinText=([^|]-)%s*|") or "?"
-    log("exp", string.format("lvl=%s exp=%s atk=%s %s", lvl, expPair, atk, coin), 1)
+    local posX, posZ = 0, 0
+    local char = LocalPlayer.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    if root then posX, posZ = root.Position.X, root.Position.Z end
+    local lighting = tostring(Workspace and Workspace:GetAttribute("DungeonLighting") or "-")
+    log("exp", string.format("x=%.0f z=%.0f L=%s lvl=%s exp=%s atk=%s %s", posX, posZ, lighting, lvl, expPair, atk, coin), 1)
 end
 
 -- Boss FX payload probe: logs a compact summary of each BossFX / BossFXFast
