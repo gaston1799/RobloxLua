@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.59"
+local WIP_VERSION = "0.7.60"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -5359,6 +5359,8 @@ local function runGrassProbe()
         if okD and type(text) == "string" and #text > 0 then
             add("== PetEncounterClient source " .. tostring(#text) .. " chars")
             add(string.sub(text, 24000, 90000))
+            add("== PetEncounterClient source part 2")
+            add(string.sub(text, 90000, 160000))
         end
     end
     sendProbe("grassprobe", table.concat(lines, "\n"))
