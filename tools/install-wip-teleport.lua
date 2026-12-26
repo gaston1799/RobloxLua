@@ -34,7 +34,7 @@ local source = [====[--[[
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.67"
+local WIP_VERSION = "0.7.68"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -548,7 +548,12 @@ function Fast.expWatch()
     local root = char and char:FindFirstChild("HumanoidRootPart")
     if root then posX, posZ = root.Position.X, root.Position.Z end
     local lighting = tostring(Workspace and Workspace:GetAttribute("DungeonLighting") or "-")
-    log("exp", string.format("x=%.0f z=%.0f L=%s lvl=%s exp=%s atk=%s %s", posX, posZ, lighting, lvl, expPair, atk, coin), 1)
+    local mname = "?"
+    if Fast.getMap then
+        local okM, m = pcall(Fast.getMap)
+        if okM and m then mname = tostring(m) end
+    end
+    log("exp", string.format("%s x=%.0f z=%.0f L=%s lvl=%s exp=%s atk=%s %s", mname, posX, posZ, lighting, lvl, expPair, atk, coin), 1)
 end
 
 -- Boss FX payload probe: logs a compact summary of each BossFX / BossFXFast
@@ -1709,6 +1714,7 @@ local function getCurrentMap()
     end
     return best
 end
+Fast.getMap = getCurrentMap
 
 -- ===== DODGE (avoid attack telegraphs) =====
 -- BossClient builds every telegraph in BossFXLocal and the parts are the whole
