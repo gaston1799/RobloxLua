@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.101"
+local WIP_VERSION = "0.7.102"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -3296,21 +3296,20 @@ local function initControls()
     end)
     coordination.clanPvpButton = clanPvpButton
     local function cyclePvpTarget()
-        local names = { "" }
+        local names = {}
         for _, pl in ipairs(Players:GetPlayers()) do
             if pl ~= LocalPlayer then names[#names + 1] = pl.Name end
         end
-        table.sort(names, function(a, b)
-            if a == "" then return true end
-            if b == "" then return false end
-            return a < b
-        end)
+        table.sort(names)
+        names[#names + 1] = "" -- any enemy last in the cycle
         local cur = CFG.pvpTargetName or ""
-        local idx = 1
+        local idx = 0
         for i, n in ipairs(names) do
             if n == cur then idx = i end
         end
-        CFG.pvpTargetName = names[idx % #names + 1]
+        local nextName = idx == 0 and names[1] or names[idx % #names + 1]
+        CFG.pvpTargetName = nextName
+        teamLog("pvp", "target -> " .. (nextName ~= "" and nextName or "any enemy"), 0)
         saveSettings()
         updateStatus()
     end
