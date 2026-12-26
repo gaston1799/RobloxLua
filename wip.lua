@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.55"
+local WIP_VERSION = "0.7.56"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -366,7 +366,13 @@ function Fast.titleTick()
             local e = rs:FindFirstChild("Events")
             return e and e:FindFirstChild("TitleEvent")
         end)
-        if not (ok and ev) then return end
+        if not (ok and ev) then
+            if os.clock() - (Fast.titleDiagAt or 0) > 15 then
+                Fast.titleDiagAt = os.clock()
+                teamLog("title-diag", "TitleEvent not found yet (ok=" .. tostring(ok) .. " ev=" .. tostring(ev) .. ")", 15)
+            end
+            return
+        end
         Fast.titleEvent = ev
     end
     if not Fast.titleEventHooked then
@@ -387,6 +393,7 @@ function Fast.titleTick()
     local ev = Fast.titleEvent
     if not ev then return end
     Fast.titleDone = true
+    teamLog("title", "firing title ids (NoviceHunter..God)", 5)
     task.spawn(function()
         for _, id in ipairs(Fast.titleIds) do
             if not updaterActive then break end
@@ -5599,7 +5606,8 @@ task.spawn(function()
     while updaterActive do
         local ok, err = pcall(Skill.hatchTick)
         if not ok then teamLog("probe-error", "hatch: " .. tostring(err)) end
-        pcall(Fast.titleTick)
+        local okT, errT = pcall(Fast.titleTick)
+        if not okT then teamLog("probe-error", "title: " .. tostring(errT)) end
         task.wait(0.5)
     end
 end)
