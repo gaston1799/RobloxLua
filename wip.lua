@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.61"
+local WIP_VERSION = "0.7.62"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -389,6 +389,30 @@ function Fast.kills()
     return tonumber(raw)
 end
 
+-- Title detection by math (no title removal needed). Measured on all three
+-- accounts: base MaxHealth = 100 + Level * 20 (51,500 -> 1,030,100; 48,912 ->
+-- 978,340; 89,396 -> 1,788,020). Anything above that is the equipped title's
+-- bonus HP: 25k Executioner, 50k Destroyer, 100k SupremeReaper,
+-- 250k NotoriousGladiator, 500k Legend, 1M God.
+function Fast.titleFromHp()
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not hum then return nil end
+    local ls = LocalPlayer:FindFirstChild("leaderstats")
+    local lv = ls and ls:FindFirstChild("Level")
+    local level = lv and tonumber(lv.Value) or nil
+    if not level then return nil end
+    local maxHp = hum.MaxHealth
+    local bonus = math.floor(maxHp - (100 + level * 20) + 0.5)
+    local detected = "None"
+    local bonusMap = { { 25000, "Executioner" }, { 50000, "Destroyer" }, { 100000, "SupremeReaper" },
+        { 250000, "NotoriousGladiator" }, { 500000, "Legend" }, { 1000000, "God" } }
+    for _, pair in ipairs(bonusMap) do
+        if bonus >= pair[1] - 1000 then detected = pair[2] end
+    end
+    return detected, bonus, maxHp
+end
+
 function Fast.titleTick()
     -- teamLog is declared later than Fast; Fast.log is assigned after it exists
     local log = Fast.log
@@ -454,30 +478,17 @@ function Fast.titleTick()
         end
         if pickId then pcall(function() ev:FireServer(pickId) end) end
         task.wait(1.2)
-        -- title detection: MaxHealth with the title equipped, remove the title
-        -- ("None") to read the base MaxHealth, then the difference is the title's
-        -- bonus HP; map it back to the title tier (God = +1,000,000 HP etc.).
-        local h1 = maxHp()
-        local ls = LocalPlayer:FindFirstChild("leaderstats")
-        local lv = ls and ls:FindFirstChild("Level")
-        local lvl = lv and lv.Value or nil
-        pcall(function() ev:FireServer("None") end)
-        task.wait(0.9)
-        local h0 = maxHp()
-        if pickId then pcall(function() ev:FireServer(pickId) end) end
-        task.wait(0.7)
-        local h2 = maxHp()
-        local bonus = (h1 and h0) and math.floor(h1 - h0 + 0.5) or -1
-        local detected = "None"
-        local bonusMap = { { 25000, "Executioner" }, { 50000, "Destroyer" }, { 100000, "SupremeReaper" },
-            { 250000, "NotoriousGladiator" }, { 500000, "Legend" }, { 1000000, "God" } }
-        for _, pair in ipairs(bonusMap) do
-            if bonus >= pair[1] - 1000 then detected = pair[2] end
-        end
-        Fast.currentTitle = detected
-        if log then
-            log("title", string.format("kills=%s -> %s lvl=%s maxHp=%s base=%s bonus=%d detected=%s restoredHp=%s",
-                tostring(kills), tostring(pickId), tostring(lvl), tostring(h1), tostring(h0), bonus, detected, tostring(h2)), 5)
+        -- title detection by math: base MaxHealth = 100 + Level * 20 (measured), the
+        -- excess is the title's bonus HP -> maps back to the title tier
+        local detected, bonus, maxHpNow = Fast.titleFromHp()
+        if detected then
+            Fast.currentTitle = detected
+            local ls = LocalPlayer:FindFirstChild("leaderstats")
+            local lv = ls and ls:FindFirstChild("Level")
+            if log then
+                log("title", string.format("kills=%s -> %s lvl=%s maxHp=%s bonus=%d detected=%s", tostring(kills),
+                    tostring(pickId), tostring(lv and lv.Value), tostring(maxHpNow), bonus, detected), 5)
+            end
         end
     end)
 end
