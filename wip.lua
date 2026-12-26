@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.56"
+local WIP_VERSION = "0.7.57"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -360,6 +360,9 @@ Fast.titleIds = { "NoviceHunter", "AdeptHunter", "ExpertHunter", "MasterHunter",
     "Executioner", "Destroyer", "SupremeReaper", "NotoriousGladiator", "Legend", "God" }
 
 function Fast.titleTick()
+    -- teamLog is declared later than Fast; Fast.log is assigned after it exists
+    local log = Fast.log
+    if not log then return end
     if not Fast.titleEvent then
         local ok, ev = pcall(function()
             local rs = game:GetService("ReplicatedStorage")
@@ -369,7 +372,7 @@ function Fast.titleTick()
         if not (ok and ev) then
             if os.clock() - (Fast.titleDiagAt or 0) > 15 then
                 Fast.titleDiagAt = os.clock()
-                teamLog("title-diag", "TitleEvent not found yet (ok=" .. tostring(ok) .. " ev=" .. tostring(ev) .. ")", 15)
+                log("title-diag", "TitleEvent not found yet (ok=" .. tostring(ok) .. " ev=" .. tostring(ev) .. ")", 15)
             end
             return
         end
@@ -385,7 +388,7 @@ function Fast.titleTick()
                 Fast.titleEventAt = now
                 local parts = {}
                 for i = 1, select("#", ...) do parts[#parts + 1] = tostring((select(i, ...))) end
-                teamLog("titleevent", table.concat(parts, " | "), 1)
+                log("titleevent", table.concat(parts, " | "), 1)
             end)
         end)
     end
@@ -393,14 +396,14 @@ function Fast.titleTick()
     local ev = Fast.titleEvent
     if not ev then return end
     Fast.titleDone = true
-    teamLog("title", "firing title ids (NoviceHunter..God)", 5)
+    log("title", "firing title ids (NoviceHunter..God)", 5)
     task.spawn(function()
         for _, id in ipairs(Fast.titleIds) do
             if not updaterActive then break end
             pcall(function() ev:FireServer(id) end)
             task.wait(0.8)
         end
-        teamLog("title", "title attempts done (up to God)", 5)
+        if Fast.log then Fast.log("title", "title attempts done (up to God)", 5) end
     end)
 end
 
@@ -586,6 +589,7 @@ local function teamLog(tag, text, minInterval)
         pcall(teamRequest, "POST", "/log", { user_id = tostring(LocalPlayer.UserId), tag = tostring(tag), text = tostring(text) })
     end)
 end
+Fast.log = teamLog
 
 local function publishRoster()
     local members = {}
