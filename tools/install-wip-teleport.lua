@@ -34,7 +34,7 @@ local source = [====[--[[
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.102"
+local WIP_VERSION = "0.7.103"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -95,6 +95,7 @@ local CFG = {
     pvpTargetName = "Unkn0wnAlt01", -- duel target player name ("" = any non-clanmate war enemy)
     pvpClanId = "",           -- war mode: only players with this ClanId ("" = any non-clanmate)
     pvpUseKey = true,         -- PvP: press Q (game's own attack path + animation) instead of calling FireAttack directly
+    pvpAnimal = "giraffe",     -- PvP morph animal: giraffe | eagle | penguin (variant preferred gamepass > event > normal)
     clickRange = 5,           -- studs; click enemies within this range
     clickInterval = 0.15,     -- seconds between clicks
     dodgeMargin = 3,          -- extra studs beyond a hazard radius/edge to keep
@@ -1019,6 +1020,97 @@ function Fast.pvpSprint(humanoid)
     end
 end
 
+-- PvP morph: pick the preferred variant of CFG.pvpAnimal (giraffe/eagle/penguin):
+-- gamepass variant first (MarketplaceService:UserOwnsGamePassAsync), then an
+-- owned event variant (otherstats.SkinList code), else the normal variant.
+-- Variant data from the AnimalsGUI scripts (.deepseek-watch/variants.txt).
+Fast.pvpAnimalTables = {
+    giraffe = {
+        pass = 651271938,
+        gamepass = { { "gamepass1", "giraffe2Anim" }, { "gamepass2", "giraffe2Anim" }, { "gamepass3", "giraffe2Anim" },
+            { "gamepass4", "giraffe2Anim" }, { "gamepass5", "giraffe2Anim" } },
+        event = { { "giraffe3", "giraffeAnim", "Gir3" }, { "giraffe4", "giraffeAnim", "Gir4" },
+            { "giraffe5", "giraffeAnim", "Gir5" }, { "giraffe6", "giraffeAnim", "Gir6" }, { "giraffe7", "giraffeAnim", "Gir7" } },
+        normal = { { "giraffe1", "giraffeAnim" }, { "giraffe2", "giraffeAnim" } },
+    },
+    eagle = {
+        pass = 703231077,
+        gamepass = { { "gamepass1", "eagle2Anim" }, { "gamepass2", "eagle2Anim" }, { "gamepass3", "eagle2Anim" },
+            { "gamepass4", "eagle2Anim" }, { "gamepass5", "eagle2Anim" } },
+        event = { { "eagle3", "eagleAnim", "Eag3" }, { "eagle4", "eagleAnim", "Eag4" },
+            { "eagle5", "eagleAnim", "Eag5" }, { "eagle6", "eagleAnim", "Eag6" }, { "eagle7", "eagleAnim", "Eag7" },
+            { "eagle8", "eagleAnim", "Eag8" }, { "eagle9", "eagleAnim", "Eag9" }, { "eagle10", "eagleAnim", "Eag10" } },
+        normal = { { "eagle1", "eagleAnim" }, { "eagle2", "eagleAnim" } },
+    },
+    penguin = {
+        pass = 17658115,
+        gamepass = { { "gamepass1", "premPenguinAnim" }, { "gamepass2", "premPenguinAnim" }, { "gamepass3", "premPenguinAnim" } },
+        event = {},
+        normal = { { "normal_penguin", "penguinAnim" }, { "cowboy_penguin", "penguinAnim" },
+            { "pink_penguin", "penguinAnim" }, { "police1_penguin", "penguinAnim" }, { "police2_penguin", "penguinAnim" },
+            { "red_penguin", "penguinAnim" } },
+    },
+}
+function Fast.pvpChooseAnimal()
+    local key = CFG.pvpAnimal or "giraffe"
+    local t = Fast.pvpAnimalTables[key]
+    if not t then return nil end
+    local owned = false
+    if t.pass then
+        pcall(function()
+            local ms = game:GetService("MarketplaceService")
+            owned = ms:UserOwnsGamePassAsync(LocalPlayer.UserId, t.pass) == true
+        end)
+    end
+    if owned and t.gamepass[1] then
+        return { folder = key, model = t.gamepass[1][1], anim = t.gamepass[1][2], kind = "gamepass" }
+    end
+    local list = ""
+    pcall(function()
+        local os_ = LocalPlayer:FindFirstChild("otherstats")
+        local sl = os_ and os_:FindFirstChild("SkinList")
+        list = sl and tostring(sl.Value) or ""
+    end)
+    for i = #t.event, 1, -1 do
+        local e = t.event[i]
+        if list:find(e[3], 1, true) then
+            return { folder = key, model = e[1], anim = e[2], kind = "event", code = e[3] }
+        end
+    end
+    local n = t.normal[1]
+    if n then return { folder = key, model = n[1], anim = n[2], kind = "normal" } end
+    return nil
+end
+function Fast.pvpMorphTick()
+    if game.PlaceId ~= 5712833750 then return end
+    local now = os.clock()
+    if Fast.morphNext and now < Fast.morphNext then return end
+    local char = LocalPlayer.Character
+    if not char then return end
+    -- the Human form has the "Human" StringValue child; an animal morph loses it
+    if not char:FindFirstChild("Human") then return end
+    if not Fast.morphPick then
+        if Fast.morphChoosing then return end
+        Fast.morphChoosing = true
+        task.spawn(function()
+            local ok, pick = pcall(Fast.pvpChooseAnimal)
+            Fast.morphChoosing = false
+            if ok and pick then Fast.morphPick = pick end
+        end)
+        return
+    end
+    Fast.morphNext = now + 6
+    local okRs, rs = pcall(function() return game:GetService("ReplicatedStorage") end)
+    local ev = okRs and rs and rs:FindFirstChild("Events")
+    local spawn = ev and ev:FindFirstChild("SpawnEvent")
+    if spawn then
+        pcall(function() spawn:FireServer(Fast.morphPick.folder, Fast.morphPick.model, Fast.morphPick.anim) end)
+        if Fast.log then
+            Fast.log("pvp", string.format("morph %s/%s (%s%s)", Fast.morphPick.folder, Fast.morphPick.model, Fast.morphPick.kind,
+                Fast.morphPick.code and (" " .. Fast.morphPick.code) or ""), 0)
+        end
+    end
+end
 function Fast.pvpPick()
     if game.PlaceId ~= 5712833750 or not CFG.pvpEnabled then return nil end
     local want = CFG.pvpTargetName or ""
@@ -4750,9 +4842,11 @@ local function step(dt)
     local emergencyDodge = botEnabled and root and humanoid and humanoid.Health > 0
         and getDodgeGoal(root.Position) or nil
 
-    -- PvP: keep the LeftShift sprint on while chasing the target
+    -- PvP: keep the LeftShift sprint on while chasing the target; morph into the
+    -- preferred animal variant (gamepass > event > normal)
     if CFG.pvpEnabled and game.PlaceId == 5712833750 and humanoid and humanoid.Health > 0 and not emergencyDodge then
         Fast.pvpSprint(humanoid)
+        Fast.pvpMorphTick()
     end
 
     -- Hatch gate BEFORE the wait-for-team pause: a bot waiting for the team
@@ -7412,60 +7506,8 @@ task.delay(56, function()
         if not ok then teamLog("probe-error", "mainlandprobe: " .. tostring(err)) end
     end
 end)
-task.delay(62, function()
-    if lifecycleEnv.WipStop == stopWip and getMyIndex() == 0 then
-        local ok, err = pcall(Fast.probePvp2)
-        if not ok then teamLog("probe-error", "pvp2probe: " .. tostring(err)) end
-    end
-end)
-task.delay(68, function()
-    if lifecycleEnv.WipStop == stopWip and getMyIndex() == 0 then
-        local ok, err = pcall(Fast.probeClan)
-        if not ok then teamLog("probe-error", "clanprobe: " .. tostring(err)) end
-    end
-end)
-task.delay(74, function()
-    if lifecycleEnv.WipStop == stopWip and getMyIndex() == 0 then
-        local ok, err = pcall(Fast.probeClan2)
-        if not ok then teamLog("probe-error", "clanprobe2: " .. tostring(err)) end
-    end
-end)
-task.delay(80, function()
-    if lifecycleEnv.WipStop == stopWip and getMyIndex() == 0 then
-        local ok, err = pcall(Fast.probePvp3)
-        if not ok then teamLog("probe-error", "pvp3probe: " .. tostring(err)) end
-    end
-end)
-task.delay(86, function()
-    if lifecycleEnv.WipStop == stopWip and getMyIndex() == 0 then
-        local ok, err = pcall(Fast.probeSkins)
-        if not ok then teamLog("probe-error", "skinsprobe: " .. tostring(err)) end
-    end
-end)
-task.delay(94, function()
-    if lifecycleEnv.WipStop == stopWip and getMyIndex() == 0 then
-        local ok, err = pcall(Fast.probePvp4)
-        if not ok then teamLog("probe-error", "pvp4probe: " .. tostring(err)) end
-    end
-end)
-task.delay(100, function()
-    if lifecycleEnv.WipStop == stopWip and getMyIndex() == 0 then
-        local ok, err = pcall(Fast.probeVariants)
-        if not ok then teamLog("probe-error", "variantsprobe: " .. tostring(err)) end
-    end
-end)
-task.delay(130, function()
-    if lifecycleEnv.WipStop == stopWip and getMyIndex() == 0 then
-        local ok, err = pcall(Fast.probeSprint)
-        if not ok then teamLog("probe-error", "sprintprobe: " .. tostring(err)) end
-    end
-end)
-task.delay(170, function()
-    if lifecycleEnv.WipStop == stopWip and getMyIndex() == 0 then
-        local ok, err = pcall(Fast.probeSprint2)
-        if not ok then teamLog("probe-error", "sprintprobe2: " .. tostring(err)) end
-    end
-end)
+-- PvP probes (pvp2/clan/clan2/pvp3/skins/pvp4/variants/sprint) are disabled:
+-- they decompile scripts and morph the character; PvP mode now picks the morph.
 
 -- auto hatch loop: spends PetShards on pet eggs in the lobby (see Skill.hatchTick)
 task.spawn(function()
