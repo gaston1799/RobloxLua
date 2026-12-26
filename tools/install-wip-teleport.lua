@@ -34,7 +34,7 @@ local source = [====[--[[
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.52"
+local WIP_VERSION = "0.7.53"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -5288,9 +5288,13 @@ function Fast.titleProbe()
     local targets = {}
     for _, inst in ipairs(collectGameScripts()) do
         local okN, nm = pcall(function() return inst:GetFullName() end)
-        if okN and type(nm) == "string" and string.find(string.lower(nm), "title", 1, true) then
-            targets[#targets + 1] = { name = nm, inst = inst }
-            if #targets >= 8 then break end
+        if okN and type(nm) == "string" then
+            local low = string.lower(nm)
+            if string.find(low, "title", 1, true) or string.find(low, "kill", 1, true)
+                or string.find(low, "trophy", 1, true) then
+                targets[#targets + 1] = { name = nm, inst = inst }
+                if #targets >= 8 then break end
+            end
         end
     end
     add("title scripts: " .. #targets)
@@ -5316,6 +5320,32 @@ function Fast.titleProbe()
             add("decompile unavailable")
         end
         task.wait(1.5)
+    end
+    -- UI scan: ScreenGuis, title-labelled elements and comma-formatted numbers
+    -- (the kill count / title requirement text)
+    local pg = LocalPlayer:FindFirstChild("PlayerGui")
+    if pg then
+        for _, d in ipairs(pg:GetChildren()) do
+            add("gui " .. tostring(d.Name) .. " [" .. tostring(d.ClassName) .. "]")
+        end
+        local seenNum = 0
+        for _, d in ipairs(pg:GetDescendants()) do
+            local cl = d.ClassName
+            if cl == "TextLabel" or cl == "TextButton" then
+                local txt = tostring(d.Text)
+                local lowName = string.lower(tostring(d.Name))
+                local lowTxt = string.lower(txt)
+                if string.find(lowName, "title", 1, true) or string.find(lowTxt, "title", 1, true) then
+                    add("titleUI " .. tostring(d:GetFullName()) .. " text=\"" .. txt .. "\"")
+                elseif string.match(txt, "%d,%d%d%d") then
+                    seenNum = seenNum + 1
+                    if seenNum <= 30 then
+                        add("numUI " .. tostring(d:GetFullName()) .. " text=\"" .. txt .. "\"")
+                    end
+                end
+            end
+        end
+        add("numUI total: " .. seenNum)
     end
     sendProbe("titleprobe", table.concat(lines, "\n"))
 end
