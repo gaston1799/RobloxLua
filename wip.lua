@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.62"
+local WIP_VERSION = "0.7.63"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -491,6 +491,39 @@ function Fast.titleTick()
             end
         end
     end)
+end
+
+-- EXP / level watch: HPBarGui.expFrame labels + leaderstats Level were shown to
+-- change while hitting a dummy (numbers have no comma), so log the frame's text
+-- signature whenever it changes. Used to map the exp/level gain values.
+function Fast.expWatch()
+    local log = Fast.log
+    if not log then return end
+    local pg = LocalPlayer:FindFirstChild("PlayerGui")
+    local hp = pg and pg:FindFirstChild("HPBarGui")
+    local expFrame = hp and hp:FindFirstChild("expFrame")
+    local parts = {}
+    if expFrame then
+        local ok, desc = pcall(function() return expFrame:GetDescendants() end)
+        if ok and type(desc) == "table" then
+            for _, d in ipairs(desc) do
+                if d:IsA("TextLabel") or d:IsA("TextButton") then
+                    parts[#parts + 1] = tostring(d.Name) .. "=" .. tostring(d.Text)
+                end
+            end
+        end
+    end
+    local ls = LocalPlayer:FindFirstChild("leaderstats")
+    local lv = ls and ls:FindFirstChild("Level")
+    parts[#parts + 1] = "Level=" .. tostring(lv and lv.Value)
+    parts[#parts + 1] = "ExpAttr=" .. tostring(LocalPlayer:GetAttribute("Exp")) .. "/" .. tostring(LocalPlayer:GetAttribute("Experience"))
+    local sig = table.concat(parts, " | ")
+    if sig == Fast.expSig then return end
+    local now = os.clock()
+    if now - (Fast.expAt or 0) < 1 then return end
+    Fast.expSig = sig
+    Fast.expAt = now
+    log("exp", sig, 1)
 end
 
 -- Boss FX payload probe: logs a compact summary of each BossFX / BossFXFast
@@ -5712,6 +5745,7 @@ task.spawn(function()
     while updaterActive do
         local ok, err = pcall(Skill.hatchTick)
         if not ok then teamLog("probe-error", "hatch: " .. tostring(err)) end
+        pcall(Fast.expWatch)
         task.wait(0.5)
     end
 end)
