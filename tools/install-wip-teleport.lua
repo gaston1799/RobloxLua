@@ -34,7 +34,7 @@ local source = [====[--[[
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.87"
+local WIP_VERSION = "0.7.88"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -6390,6 +6390,153 @@ function Fast.probeClan2()
     end
 end
 
+-- PvP probe 3: humanoid WalkSpeed/JumpPower/JumpHeight (animal forms, sprint),
+-- character RunHandler/combatHandler sources, AnimalsGUI Giraffe/Eagle/Penguin
+-- nodes (skin buttons + attrs), sprint/speed/morph script names, AnimalCalls
+-- module and the ClanRequest GetState reply shape.
+function Fast.probePvp3()
+    local lines = {}
+    local function add(s) lines[#lines + 1] = tostring(s) end
+    local function flush()
+        if #lines > 0 then
+            sendProbe("pvp3probe", table.concat(lines, "\n"))
+            lines = {}
+        end
+    end
+    local env = type(getgenv) == "function" and getgenv() or _G
+    local decompileFn = env.decompile or decompile
+    local getBytecode = env.getscriptbytecode or getscriptbytecode
+    local function sourceOf(inst, cap)
+        local src = nil
+        if type(getBytecode) == "function" then
+            local okB, bytes = pcall(getBytecode, inst)
+            if okB and type(bytes) == "string" and #bytes > 0 and type(decompileFn) == "function" then
+                local okD, text = pcall(decompileFn, bytes)
+                if okD and type(text) == "string" and #text > 0 then src = text end
+            end
+        end
+        if not src and type(decompileFn) == "function" then
+            local okD, text = pcall(decompileFn, inst)
+            if okD and type(text) == "string" and #text > 0 then src = text end
+        end
+        cap = cap or 12000
+        if src and #src > cap then src = src:sub(1, cap) .. "\n...[truncated]" end
+        return src
+    end
+    add("== pvp3 probe v" .. WIP_VERSION .. " place=" .. tostring(game.PlaceId))
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if hum then
+        add(string.format("humanoid WalkSpeed=%s JumpPower=%s JumpHeight=%s UseJumpPower=%s HipHeight=%s",
+            tostring(hum.WalkSpeed), tostring(hum.JumpPower), tostring(hum.JumpHeight), tostring(hum.UseJumpPower), tostring(hum.HipHeight)))
+        local out = {}
+        local okA, a = pcall(function() return hum:GetAttributes() end)
+        if okA and type(a) == "table" then
+            for k, v in pairs(a) do out[#out + 1] = tostring(k) .. "=" .. tostring(v) end
+        end
+        add("humanoid attrs: " .. table.concat(out, " "))
+    end
+    flush()
+    for _, nm in ipairs({ "RunHandler", "combatHandler" }) do
+        local inst = char and char:FindFirstChild(nm)
+        if inst and inst:IsA("LuaSourceContainer") then
+            add("== char script " .. nm .. " START")
+            flush()
+            local src = sourceOf(inst, 9000)
+            add("== " .. nm .. " source=" .. tostring(src and #src or 0))
+            if src then add(src) end
+            flush()
+            task.wait(0.4)
+        end
+    end
+    local pg = LocalPlayer:FindFirstChild("PlayerGui")
+    local ag = pg and pg:FindFirstChild("AnimalsGUI")
+    local animalsNode = ag and ag:FindFirstChild("Animals", true)
+    if animalsNode then
+        local names = {}
+        for _, c in ipairs(animalsNode:GetChildren()) do names[#names + 1] = c.Name .. "[" .. c.ClassName .. "]" end
+        add("Animals node children(" .. #names .. "): " .. table.concat(names, ","))
+        flush()
+        for _, c in ipairs(animalsNode:GetChildren()) do
+            local ln = string.lower(c.Name)
+            if ln:find("giraffe", 1, true) or ln:find("eagle", 1, true) or ln:find("penguin", 1, true) or ln == "human" then
+                add("== animal node " .. c.Name)
+                local n = 0
+                for _, d in ipairs(c:GetDescendants()) do
+                    if d:IsA("GuiButton") or d:IsA("TextLabel") or d:IsA("ImageLabel") then
+                        n = n + 1
+                        if n <= 40 then
+                            local attrsOut = {}
+                            local okA2, a2 = pcall(function() return d:GetAttributes() end)
+                            if okA2 and type(a2) == "table" then
+                                for k, v in pairs(a2) do attrsOut[#attrsOut + 1] = tostring(k) .. "=" .. tostring(v) end
+                            end
+                            local tx = ""
+                            if d:IsA("TextLabel") or d:IsA("GuiButton") then tx = " text=" .. string.sub(tostring(d.Text or ""):gsub("\n", " "), 1, 40) end
+                            add("  " .. tostring(d:GetFullName()):gsub("^.*Animals%.?", "") .. " [" .. d.ClassName .. "]" .. tx
+                                .. (#attrsOut > 0 and (" {" .. table.concat(attrsOut, ",") .. "}") or ""))
+                        end
+                    end
+                end
+                add("  items=" .. n)
+                flush()
+            end
+        end
+    else
+        add("Animals node: not found")
+    end
+    local okAll, allScripts = pcall(collectGameScripts)
+    local scripts = (okAll and type(allScripts) == "table") and allScripts or {}
+    local hits = {}
+    for _, inst in ipairs(scripts) do
+        local okN, nm = pcall(function() return inst.Name end)
+        if okN and type(nm) == "string" then
+            local ln = string.lower(nm)
+            if ln:find("sprint", 1, true) or ln:find("speed", 1, true) or ln:find("animalcall", 1, true) or ln:find("morph", 1, true) then
+                local okF, full = pcall(function() return inst:GetFullName() end)
+                hits[#hits + 1] = tostring(okF and full or nm) .. "[" .. inst.ClassName .. "]"
+            end
+        end
+    end
+    add("scripts sprint/speed/animalcall/morph: " .. table.concat(hits, " | "))
+    flush()
+    local okRs, rs = pcall(function() return game:GetService("ReplicatedStorage") end)
+    if okRs and rs then
+        local ac = rs:FindFirstChild("AnimalCalls")
+        if ac then
+            add("== AnimalCalls START")
+            flush()
+            local src = sourceOf(ac, 30000)
+            add("== AnimalCalls source=" .. tostring(src and #src or 0))
+            if src then add(src) end
+            flush()
+        end
+        local cs = rs:FindFirstChild("ClanShared")
+        local rem = cs and cs:FindFirstChild("Remotes")
+        local req = rem and rem:FindFirstChild("ClanRequest")
+        if req then
+            local okI, res = pcall(function() return req:InvokeServer("GetState", nil) end)
+            if okI and type(res) == "table" then
+                local keys = {}
+                for k, v in pairs(res) do
+                    if type(v) == "table" then
+                        local kk = {}
+                        for k2 in pairs(v) do kk[#kk + 1] = tostring(k2); if #kk > 12 then break end end
+                        keys[#keys + 1] = tostring(k) .. "={" .. table.concat(kk, ",") .. "}"
+                    else
+                        keys[#keys + 1] = tostring(k) .. "=" .. tostring(v)
+                    end
+                    if #keys > 30 then break end
+                end
+                add("GetState: " .. table.concat(keys, " "))
+            else
+                add("GetState failed: " .. tostring(res))
+            end
+            flush()
+        end
+    end
+end
+
 -- Title probe: title-related scripts/modules (name contains "title"), their
 -- decompiled sources, title-related ReplicatedStorage instances and attributes.
 function Fast.titleProbe()
@@ -6716,6 +6863,12 @@ task.delay(74, function()
     if lifecycleEnv.WipStop == stopWip and getMyIndex() == 0 then
         local ok, err = pcall(Fast.probeClan2)
         if not ok then teamLog("probe-error", "clanprobe2: " .. tostring(err)) end
+    end
+end)
+task.delay(80, function()
+    if lifecycleEnv.WipStop == stopWip and getMyIndex() == 0 then
+        local ok, err = pcall(Fast.probePvp3)
+        if not ok then teamLog("probe-error", "pvp3probe: " .. tostring(err)) end
     end
 end)
 
