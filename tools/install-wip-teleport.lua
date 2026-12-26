@@ -34,7 +34,7 @@ local source = [====[--[[
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.104"
+local WIP_VERSION = "0.7.105"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -7200,6 +7200,103 @@ function Fast.probeSprint2()
     end
 end
 
+-- Animal-attack probe: after morphing (giraffe7), dump character children /
+-- attributes, tools in char & Backpack (SkillTool tools), ability/attack/hitbox
+-- script names and the AvatarAbilitiesInterface source.
+function Fast.probeAnimalAtk()
+    local lines = {}
+    local function add(s) lines[#lines + 1] = tostring(s) end
+    local function flush()
+        if #lines > 0 then
+            sendProbe("animalatkprobe", table.concat(lines, "\n"))
+            lines = {}
+        end
+    end
+    local env = type(getgenv) == "function" and getgenv() or _G
+    local decompileFn = env.decompile or decompile
+    local getBytecode = env.getscriptbytecode or getscriptbytecode
+    local function sourceOf(inst, cap)
+        local src = nil
+        if type(getBytecode) == "function" then
+            local okB, bytes = pcall(getBytecode, inst)
+            if okB and type(bytes) == "string" and #bytes > 0 and type(decompileFn) == "function" then
+                local okD, text = pcall(decompileFn, bytes)
+                if okD and type(text) == "string" and #text > 0 then src = text end
+            end
+        end
+        if not src and type(decompileFn) == "function" then
+            local okD, text = pcall(decompileFn, inst)
+            if okD and type(text) == "string" and #text > 0 then src = text end
+        end
+        cap = cap or 14000
+        if src and #src > cap then src = src:sub(1, cap) .. "\n...[truncated]" end
+        return src
+    end
+    add("== animal attack probe v" .. WIP_VERSION)
+    local sh = LocalPlayer.Character
+    if sh and sh:FindFirstChild("Human") then
+        local okRs, rs = pcall(function() return game:GetService("ReplicatedStorage") end)
+        local ev = okRs and rs and rs:FindFirstChild("Events")
+        local spawn = ev and ev:FindFirstChild("SpawnEvent")
+        if spawn then
+            pcall(function() spawn:FireServer("giraffe", "giraffe7", "giraffeAnim") end)
+            task.wait(2.0)
+        end
+    end
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if char then
+        local kids = {}
+        for _, c in ipairs(char:GetChildren()) do kids[#kids + 1] = c.Name .. "[" .. c.ClassName .. "]" end
+        add("char=" .. char.Name .. " children(" .. #kids .. "): " .. table.concat(kids, ","))
+        local attrs = {}
+        local okA, a = pcall(function() return char:GetAttributes() end)
+        if okA and type(a) == "table" then for k, v in pairs(a) do attrs[#attrs + 1] = tostring(k) .. "=" .. tostring(v) end end
+        add("char attrs: " .. table.concat(attrs, " "))
+    end
+    if hum then
+        add(string.format("hum WalkSpeed=%s JumpPower=%s JumpHeight=%s HipHeight=%s", tostring(hum.WalkSpeed), tostring(hum.JumpPower), tostring(hum.JumpHeight), tostring(hum.HipHeight)))
+    end
+    local function dumpTools(container, tag)
+        if not container then add(tag .. ": missing") return end
+        local parts = {}
+        for _, ch in ipairs(container:GetChildren()) do
+            if ch:IsA("Tool") then
+                parts[#parts + 1] = string.format("%s[SkillTool=%s SkillName=%s]", ch.Name, tostring(ch:GetAttribute("SkillTool")), tostring(ch:GetAttribute("SkillName")))
+            end
+        end
+        add(tag .. " tools(" .. #parts .. "): " .. table.concat(parts, ", "))
+    end
+    dumpTools(char, "char")
+    dumpTools(LocalPlayer:FindFirstChildOfClass("Backpack"), "backpack")
+    flush()
+    local okAll, allScripts = pcall(collectGameScripts)
+    local scripts = (okAll and type(allScripts) == "table") and allScripts or {}
+    local hits, ability = {}, nil
+    for _, inst in ipairs(scripts) do
+        local okN, nm = pcall(function() return inst.Name end)
+        if okN and type(nm) == "string" then
+            local ln = string.lower(nm)
+            if ln:find("abilit", 1, true) or ln:find("attack", 1, true) or ln:find("hitbox", 1, true)
+                or ln:find("combat", 1, true) or ln:find("animal", 1, true) then
+                local okF, full = pcall(function() return inst:GetFullName() end)
+                hits[#hits + 1] = tostring(okF and full or nm) .. "[" .. inst.ClassName .. "]"
+                if ln:find("abilit", 1, true) and not ability then ability = inst end
+            end
+        end
+    end
+    add("ability/attack/hitbox scripts: " .. table.concat(hits, " | "))
+    flush()
+    if ability then
+        add("== " .. ability:GetFullName() .. " START")
+        flush()
+        local src = sourceOf(ability, 20000)
+        add("== " .. ability.Name .. " source=" .. tostring(src and #src or 0))
+        if src then add(src) end
+        flush()
+    end
+end
+
 -- Title probe: title-related scripts/modules (name contains "title"), their
 -- decompiled sources, title-related ReplicatedStorage instances and attributes.
 function Fast.titleProbe()
@@ -7512,6 +7609,12 @@ task.delay(56, function()
 end)
 -- PvP probes (pvp2/clan/clan2/pvp3/skins/pvp4/variants/sprint) are disabled:
 -- they decompile scripts and morph the character; PvP mode now picks the morph.
+task.delay(44, function()
+    if lifecycleEnv.WipStop == stopWip and getMyIndex() == 0 then
+        local ok, err = pcall(Fast.probeAnimalAtk)
+        if not ok then teamLog("probe-error", "animalatkprobe: " .. tostring(err)) end
+    end
+end)
 
 -- auto hatch loop: spends PetShards on pet eggs in the lobby (see Skill.hatchTick)
 task.spawn(function()
