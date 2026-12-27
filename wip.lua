@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.107"
+local WIP_VERSION = "0.7.108"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -1481,23 +1481,35 @@ local function startCoordination()
                                                     for job, at in pairs(coordination.failedPublicJobs) do
                                                         if now - at > 600 then coordination.failedPublicJobs[job] = nil end
                                                     end
-                                                    -- prefer the public server with the lowest player
-                                                    -- count that still fits the whole team (fewer
-                                                    -- strangers joining the dungeon party)
-                                                    local bestSrv, bestPlaying = nil, math.huge
+                                                    -- prefer the lowest-player public server that still
+                                                    -- fits the team AND looks alive (fps/ping from the
+                                                    -- list): skip dead/crashed instances (fps < 20 or
+                                                    -- ping > 400) and prefer servers that have players
+                                                    local bestSrv, bestPlaying, bestPing, bestScore = nil, nil, nil, nil
+                                                    local fbSrv, fbPlaying = nil, math.huge
                                                     for _, server in ipairs(response.data or {}) do
                                                         if type(server.id) == "string" and type(server.playing) == "number" and type(server.maxPlayers) == "number"
                                                             and server.maxPlayers - server.playing >= count
                                                             and not coordination.failedPublicJobs[server.id] then
-                                                            if server.playing < bestPlaying then
-                                                                bestPlaying = server.playing
-                                                                bestSrv = server.id
+                                                            local fps = tonumber(server.fps) or 60
+                                                            local ping = tonumber(server.ping) or 0
+                                                            local healthy = fps >= 20 and ping <= 400
+                                                            if healthy then
+                                                                local score = (server.playing > 0 and 0 or 1000000) + server.playing * 10000 + ping
+                                                                if not bestScore or score < bestScore then
+                                                                    bestScore, bestSrv, bestPlaying, bestPing = score, server.id, server.playing, ping
+                                                                end
+                                                            end
+                                                            if server.playing < fbPlaying then
+                                                                fbSrv, fbPlaying = server.id, server.playing
                                                             end
                                                         end
                                                     end
+                                                    if not bestSrv then bestSrv, bestPlaying = fbSrv, fbPlaying end
                                                     if bestSrv then
                                                         coordination.publicJob = bestSrv
-                                                        coordination.publicListStatus = string.format("Lowest-player public server (playing=%d, team=%d)", bestPlaying, count)
+                                                        coordination.publicListStatus = string.format("Lowest-player public server (playing=%s, team=%d%s)",
+                                                            tostring(bestPlaying), count, bestPing and (", ping=" .. tostring(bestPing)) or "")
                                                     end
                                                 end
                                             end
