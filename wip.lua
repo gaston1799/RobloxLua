@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.106"
+local WIP_VERSION = "0.7.107"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -1481,13 +1481,23 @@ local function startCoordination()
                                                     for job, at in pairs(coordination.failedPublicJobs) do
                                                         if now - at > 600 then coordination.failedPublicJobs[job] = nil end
                                                     end
+                                                    -- prefer the public server with the lowest player
+                                                    -- count that still fits the whole team (fewer
+                                                    -- strangers joining the dungeon party)
+                                                    local bestSrv, bestPlaying = nil, math.huge
                                                     for _, server in ipairs(response.data or {}) do
                                                         if type(server.id) == "string" and type(server.playing) == "number" and type(server.maxPlayers) == "number"
                                                             and server.maxPlayers - server.playing >= count
                                                             and not coordination.failedPublicJobs[server.id] then
-                                                            coordination.publicJob = server.id
-                                                            break
+                                                            if server.playing < bestPlaying then
+                                                                bestPlaying = server.playing
+                                                                bestSrv = server.id
+                                                            end
                                                         end
+                                                    end
+                                                    if bestSrv then
+                                                        coordination.publicJob = bestSrv
+                                                        coordination.publicListStatus = string.format("Lowest-player public server (playing=%d, team=%d)", bestPlaying, count)
                                                     end
                                                 end
                                             end
