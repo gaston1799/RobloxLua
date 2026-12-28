@@ -34,7 +34,7 @@ local source = [====[--[[
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.112"
+local WIP_VERSION = "0.7.113"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -6388,7 +6388,11 @@ function Fast.probeDungeonStart()
             local n = string.lower(d.Name)
             if (n:find("dungeon", 1, true) or n:find("donjon", 1, true)) and not d:IsA("TextButton") then
                 ng = ng + 1
-                if ng <= 25 then add("gui " .. d:GetFullName() .. " [" .. d.ClassName .. "] visible=" .. tostring(d.Visible)) end
+                if ng <= 25 then
+                    local vis = "?"
+                    pcall(function() vis = tostring(d.Visible) end)
+                    add("gui " .. d:GetFullName() .. " [" .. d.ClassName .. "] visible=" .. vis)
+                end
             end
         end
         local tb = 0
