@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.119"
+local WIP_VERSION = "0.7.120"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -88,6 +88,8 @@ local CFG = {
     cameraFarFov = 55,
     cameraCloseDistance = 5,  -- targets closer than this pull the camera back out of the body
     cameraCloseBack = 3,      -- studs the camera backs off at point-blank
+    cameraBack = 14,          -- third-person chase camera: studs behind the character (was a head-anchored first-person view)
+    cameraUp = 7,             -- third-person chase camera: studs above the character
     skillTopDownHeight = 26,  -- camera height above the target for AoE skill aiming
     hatchInterval = 2.5,      -- seconds between pet-shop hatches (server rate limits bursts)
     hatchReserve = 0,         -- shards kept back from auto hatch
@@ -3944,14 +3946,25 @@ local function faceWorld(pos)
     if dist < 0.01 then delta = Vector3.new(0, 0, -1); dist = 0.01 end
     local dir = delta.Unit
 
-    -- close targets: pull the camera back out of the enemy body so the cursor
-    -- ray (ViewportPointToRay) starts outside and can hit it; the camera still
-    -- looks along the same direction, so the target stays centred on screen
-    local back = 0
+    -- third-person chase camera: sit behind and above the character looking at
+    -- the same aim point, so a viewer sees the character fight (the old
+    -- head-anchored camera was first person: hair/neck/accessories fill the view).
+    local back = CFG.cameraBack or 14
     if dist < CFG.cameraCloseDistance then
-        back = CFG.cameraCloseBack * (1 - dist / CFG.cameraCloseDistance)
+        back = back + CFG.cameraCloseBack * (1 - dist / CFG.cameraCloseDistance)
     end
-    local camAnchor = anchor - dir * back
+    local desired = anchor - dir * back + Vector3.new(0, CFG.cameraUp or 7, 0)
+    -- keep the camera out of walls: ray from the head to the desired spot
+    local camAnchor = desired
+    local okRay, hit = pcall(function()
+        local params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        params.FilterDescendantsInstances = char and { char } or {}
+        return Workspace:Raycast(anchor, desired - anchor, params)
+    end)
+    if okRay and hit then
+        camAnchor = hit.Position + hit.Normal * 1.5
+    end
 
     -- zoom: widen the FOV when the target is close (so it does not fill the
     -- screen), narrow it for distant targets (aim precision). First person at
