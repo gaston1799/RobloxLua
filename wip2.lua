@@ -1,7 +1,7 @@
 --=====================================================================
 --  WIP2  |  Grow Tails! automation  |  v0.2.0
 --=====================================================================
-local WIP2_VERSION = "0.10.2"
+local WIP2_VERSION = "0.13.1"
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -64,7 +64,11 @@ local CFG = {
     antiKickInput = true,
     pounceRange = 58,
     pounceCooldown = 3.3,
-    aimHold = 1.5,             -- keep hunt (aim) on this long so the catch rate builds up
+    aimHold = 1.5,             -- fallback: pounce after this long if the pct cannot be computed
+    pouncePct = 88,            -- pounce only once the shown catch pct is at least this
+    minHold = 0.5,             -- never pounce sooner than this after focusing a target
+    maxHold = 25,              -- pounce anyway after focusing one target this long
+    focusRange = 180,          -- keep chasing the same target within this distance
     runAnimId = "rbxassetid://101389893949611", -- Furry Animation Pack - Run Animation
     runAnimOn = true,          -- override the game's run animation with runAnimId
     escapeTimeout = 45,
@@ -132,8 +136,32 @@ local function ensureBeast(id)
     return b
 end
 
+-- rarity helpers (Secret / Eternal / Divine are the "special" beasts)
+local specialSpawns = {}
+local function speciesRankOf(sp)
+    if not sp or not Beasts.list then return 0 end
+    local e = Beasts.list[sp]
+    if not e then return 0 end
+    return (Beasts.rarityRank and Beasts.rarityRank[e.rarity]) or 0
+end
+local function isSpecialSpecies(sp)
+    return speciesRankOf(sp) >= 8
+end
+-- recent special spawn inside a zone we can hunt (biome <= maxZone)
+local function recentSpecialZone(maxZone)
+    local now = os.clock()
+    for i = #specialSpawns, 1, -1 do
+        local sp = specialSpawns[i]
+        if now - sp.t > 45 then break end
+        if sp.biome and sp.biome >= 1 and sp.biome <= maxZone and tracked[sp.id] then
+            return sp.biome
+        end
+    end
+    return nil
+end
+
 onClient("BeastSnap", function(payload)
-    local ok, ids, xs, zs, hs, ss = pcall(SnapCodec.decode, payload)
+    local ok, ids, xs, zs, hs, ss, stams = pcall(SnapCodec.decode, payload)
     if not ok or type(ids) ~= "table" then return end
     local now = os.clock()
     for i, id in ipairs(ids) do
@@ -160,6 +188,9 @@ onClient("BeastSnap", function(payload)
         b.z = nz
         b.h = hs[i]
         b.cs = ss[i]
+        if stams and type(stams) == "table" and type(stams[i]) == "number" then
+            b.stam = stams[i]
+        end
         b.t = now
     end
 end)
@@ -181,7 +212,14 @@ onClient("BeastEvent", function(kind, p)
         b.w = p.w
         b.m = p.m
         b.a = p.a
+        b.mu = p.mu
         if type(p.x) == "number" then b.x = p.x; b.z = p.z end
+        if isSpecialSpecies(p.s) then
+            specialSpawns[#specialSpawns + 1] = { id = id, sp = p.s, biome = p.b or 0, t = os.clock() }
+            if #specialSpawns > 40 then table.remove(specialSpawns, 1) end
+            local e = Beasts.list and Beasts.list[p.s]
+            log(string.format("SPECIAL spawn %s (%s) biome=%s id=%s", tostring(e and e.name), tostring(e and e.rarity), tostring(p.b), tostring(id)))
+        end
     elseif kind == "despawn" or kind == "caught" then
         tracked[id] = nil
     elseif kind == "capture" then
@@ -469,7 +507,7 @@ end
 --=====================================================================
 -- HUNT
 --=====================================================================
-local function pickTarget(zone)
+local function pickTarget(zone, preferId)
     local zLo, zHi = zoneRange(zone)
     -- do not chase into the deepest part of the zone (the boss sits at the far end)
     local deepCut = zLo + (zHi - zLo) * CFG.deepCutFrac
@@ -478,7 +516,44 @@ local function pickTarget(zone)
     local myX, myZ = root.Position.X, root.Position.Z
     local now = os.clock()
     local vis = CFG.visibleRange
-    local best, bestId, bestD
+    -- stick with the current focus target while it is still valid (its stamina keeps draining)
+    if preferId then
+        local b = tracked[preferId]
+        if b and b.x and (now - (b.t or 0) < CFG.snapFresh) then
+            local dx, dz = b.x - myX, b.z - myZ
+            local d2 = dx * dx + dz * dz
+            local fr = CFG.focusRange or vis
+            if d2 <= fr * fr
+                and b.z <= zHi and b.z >= deepCut
+                and not (b.capBy and b.capBy ~= lp.UserId and (now - (b.capAt or 0)) < 1.6)
+                and not (b.escAt and (now - b.escAt) < 2.0)
+            then
+                local d = math.sqrt(d2)
+                local focusScore = speciesRankOf(b.sp) * 10000 + (b.a and 2500 or 0) + (b.mu and 1200 or 0) - d
+                -- stay on the focus unless a better (higher rarity) beast is in range
+                local better = nil
+                for oid, ob in pairs(tracked) do
+                    if oid ~= preferId and ob.x and (now - (ob.t or 0) < CFG.snapFresh) then
+                        local ox, oz = ob.x - myX, ob.z - myZ
+                        local od2 = ox * ox + oz * oz
+                        if od2 <= vis * vis and ob.z <= zHi and ob.z >= deepCut
+                            and not (ob.capBy and ob.capBy ~= lp.UserId and (now - (ob.capAt or 0)) < 1.6)
+                            and not (ob.escAt and (now - ob.escAt) < 2.0)
+                        then
+                            local oscore = speciesRankOf(ob.sp) * 10000 + (ob.a and 2500 or 0) + (ob.mu and 1200 or 0) - math.sqrt(od2)
+                            if oscore > focusScore + 200 and (not better or oscore > better) then
+                                better = oscore
+                            end
+                        end
+                    end
+                end
+                if not better then
+                    return b, preferId, d
+                end
+            end
+        end
+    end
+    local best, bestId, bestD, bestScore
     for id, b in pairs(tracked) do
         if b.x and (now - (b.t or 0) < CFG.snapFresh) then
             local dx, dz = b.x - myX, b.z - myZ
@@ -488,10 +563,11 @@ local function pickTarget(zone)
                 and not (b.capBy and b.capBy ~= lp.UserId and (now - (b.capAt or 0)) < 1.6)
                 and not (b.escAt and (now - b.escAt) < 2.0)
             then
-                if not bestD or d2 < bestD then
-                    bestD = d2
-                    best = b
-                    bestId = id
+                local d = math.sqrt(d2)
+                -- target the best beast in range: rarity first, then alpha / mutation, then distance
+                local score = speciesRankOf(b.sp) * 10000 + (b.a and 2500 or 0) + (b.mu and 1200 or 0) - d
+                if not bestScore or score > bestScore then
+                    bestScore, bestD, best, bestId = score, d2, b, id
                 end
             end
         end
@@ -500,68 +576,188 @@ local function pickTarget(zone)
     return nil
 end
 
+-- catch pct for a tracked beast, from the game's own chance formula
+local captureForMod, captureOddsMod
+local function beastPct(b)
+    if not b or not b.sp then return nil end
+    if not captureForMod or not captureOddsMod then
+        local Shared = game:GetService("ReplicatedStorage"):FindFirstChild("Shared")
+        if Shared then
+            if not captureForMod then
+                local ok, m = pcall(require, Shared:FindFirstChild("Config"):FindFirstChild("CaptureFor"))
+                if ok then captureForMod = m end
+            end
+            if not captureOddsMod then
+                local ok, m = pcall(require, Shared:FindFirstChild("Logic"):FindFirstChild("CaptureOdds"))
+                if ok then captureOddsMod = m end
+            end
+        end
+    end
+    if not captureForMod then return nil end
+    local ss = lp:GetAttribute("SpeedStat") or 15
+    local sm = lp:GetAttribute("StaminaMax") or 200
+    local luck = lp:GetAttribute("UpCatchLuck") or 0
+    local v = 1 - math.clamp((b.stam or 100) / 100, 0, 1)
+    local ok, ch = pcall(captureForMod.chance, b.sp, b.m or 1, b.a, ss, sm, v, luck)
+    if not ok or type(ch) ~= "number" then return nil end
+    if captureOddsMod then
+        local ok2, shown = pcall(captureOddsMod.shown, ch)
+        if ok2 and type(shown) == "number" then return shown end
+    end
+    return math.floor(ch * 100 + 0.5)
+end
+
+-- real hunt ring radius from the game's own PounceLock.range (beasts hover at the ring edge)
+local pounceLockMod, speedCurveMod, movementCfg, beastAiCfg
+local function ringRange()
+    if not (pounceLockMod and speedCurveMod and movementCfg and beastAiCfg) then
+        local Shared = game:GetService("ReplicatedStorage"):FindFirstChild("Shared")
+        if Shared then
+            if not pounceLockMod then
+                local ok, m = pcall(require, Shared:FindFirstChild("Logic"):FindFirstChild("PounceLock"))
+                if ok then pounceLockMod = m end
+            end
+            if not speedCurveMod then
+                local ok, m = pcall(require, Shared:FindFirstChild("Logic"):FindFirstChild("SpeedCurve"))
+                if ok then speedCurveMod = m end
+            end
+            if not movementCfg then
+                local ok, m = pcall(require, Shared:FindFirstChild("Config"):FindFirstChild("Movement"))
+                if ok then movementCfg = m end
+            end
+            if not beastAiCfg then
+                local ok, m = pcall(require, Shared:FindFirstChild("Config"):FindFirstChild("BeastAI"))
+                if ok then beastAiCfg = m end
+            end
+        end
+    end
+    if not (pounceLockMod and speedCurveMod and movementCfg and beastAiCfg) then return CFG.pounceRange end
+    local ss = lp:GetAttribute("SpeedStat") or 15
+    local ok, v = pcall(speedCurveMod.run, ss)
+    if not ok then return CFG.pounceRange end
+    local scale = 1
+    local ch = lp.Character
+    if ch then
+        local ok2, sc = pcall(function() return ch:GetScale() end)
+        if ok2 and type(sc) == "number" then scale = sc end
+    end
+    local reach = lp:GetAttribute("UpPounceReach") or 1
+    local ok3, r = pcall(pounceLockMod.range, v, movementCfg.pounce.speedMult, movementCfg.pounce.lockTime, reach, beastAiCfg.catchRadius * scale + 1.2, 0)
+    if ok3 and type(r) == "number" and r > 10 then return r end
+    return CFG.pounceRange
+end
+
+-- real hunt state read from the HUD: "POUNCE" while hunt (aim) is held, "HUNT" otherwise
+local heldLabel
+local function huntHeld()
+    if heldLabel and heldLabel.Parent then
+        local t = heldLabel.Text
+        if t == "POUNCE" then return true end
+        if t == "HUNT" then return false end
+    end
+    heldLabel = nil
+    local pg = lp:FindFirstChild("PlayerGui")
+    if not pg then return false end
+    for _, d in ipairs(pg:GetDescendants()) do
+        if d:IsA("TextLabel") then
+            local t = d.Text
+            if t == "HUNT" or t == "POUNCE" then
+                heldLabel = d
+                return t == "POUNCE"
+            end
+        end
+    end
+    return false
+end
+
 local function hunt(zone, timeout)
     local t0 = os.clock()
     local nextTry = 0          -- pounce cooldown ends
-    local huntOn = false
-    local huntOnAt = 0
     local nextLog = 0
+    local heldSince = 0
+    local wasHeld = false
+    local focusId, focusSince = nil, 0
+    local ringR = ringRange()
+    local ringAt = os.clock() + 3
     local zLo, zHi = zoneRange(zone)
     local midZ = (zLo + zHi) * 0.5
-    local function huntEnable()
-        if huntOn then return end
-        tapF()
-        huntOn = true
-        huntOnAt = os.clock()
-    end
-    local function huntDisable()
-        if not huntOn then return end
-        tapF()
-        huntOn = false
-    end
-    -- hunt ON as soon as we enter the zone: hunt has no cooldown, only the pounce does
-    huntEnable()
-    task.wait(0.12)
     while os.clock() - t0 < (timeout or 60) do
-        if not alive() then huntDisable(); return false end
+        if not alive() then return false end
         if lp:GetAttribute("Carrying") == true then return true end
-        if not isDay() then log("hunt: night fell"); huntDisable(); return false end
+        if not isDay() then log("hunt: night fell"); return false end
         local root, hum = getChar()
         if root and hum and hum.Health > 0 then
             local now = os.clock()
-            local best, bestId, bestD = pickTarget(zone)
+            if now >= ringAt then
+                ringAt = now + 3
+                ringR = ringRange()
+            end
+            local held = huntHeld()
+            if held and not wasHeld then heldSince = now end
+            wasHeld = held
+            local best, bestId, bestD = pickTarget(zone, focusId)
             if best then
+                if bestId ~= focusId then
+                    focusId = bestId
+                    focusSince = now
+                end
                 local px, pz = beastPos(best, now)
                 local tx, tz = px or best.x, pz or best.z
-                if bestD > CFG.pounceRange then
+                if not held then
+                    -- hunt has no cooldown: turn it right back on
+                    if now >= nextTry then
+                        hum:MoveTo(Vector3.new(tx, root.Position.Y, tz))
+                        tapF()
+                        task.wait(0.12)
+                        local h2 = huntHeld()
+                        if h2 then heldSince = os.clock() end
+                        wasHeld = h2
+                        log(string.format("hunt on id=%s d=%.0f pct=%s held=%s", tostring(bestId), bestD, tostring(beastPct(best)), tostring(h2)))
+                    else
+                        hum:MoveTo(Vector3.new(tx, root.Position.Y, tz))
+                    end
+                    task.wait(0.08)
+                elseif bestD > ringR then
                     local cdx, cdz, cdist = navDir(root.Position.X, root.Position.Z, tx, tz)
                     local look = math.min(cdist or 30, 30)
                     if look < 14 then look = 14 end
                     hum:MoveTo(Vector3.new(root.Position.X + cdx * look, root.Position.Y, root.Position.Z + cdz * look))
                     if now >= nextLog then
                         nextLog = now + 2.5
-                        log(string.format("hunt chase id=%s d=%.0f pos=%.0f,%.0f", tostring(bestId), bestD, root.Position.X, root.Position.Z))
+                        log(string.format("hunt chase id=%s d=%.0f ring=%.1f pct=%s stam=%s pos=%.0f,%.0f", tostring(bestId), bestD, ringR, tostring(beastPct(best)), tostring(best.stam), root.Position.X, root.Position.Z))
                     end
                     task.wait(0.1)
                 else
-                    -- inside the ring: keep facing the target (hunt stays on -> catch rate builds)
+                    -- inside the ring: keep the target in the circle until the catch rate is high enough
                     hum:MoveTo(Vector3.new(tx, root.Position.Y, tz))
-                    if not huntOn and now >= nextTry then
-                        huntEnable()
-                    elseif huntOn and now >= nextTry and (now - huntOnAt) >= CFG.aimHold then
-                        tapF()             -- pounce (hunt toggles off)
-                        huntOn = false
-                        log(string.format("hunt pounce id=%s d=%.1f sp=%s pos=%.0f,%.0f", tostring(bestId), bestD, tostring(best.sp), root.Position.X, root.Position.Z))
-                        nextTry = now + CFG.pounceCooldown
-                        task.wait(1.0)
-                        if alive() and lp:GetAttribute("Carrying") ~= true and isDay() then
-                            huntEnable()
+                    local pct = beastPct(best)
+                    local holdT = now - focusSince
+                    local good = (pct and pct >= CFG.pouncePct) or (pct == nil and holdT >= CFG.aimHold)
+                    if now >= nextTry and holdT >= CFG.minHold and (good or holdT >= CFG.maxHold) then
+                        tapF()   -- pounce (turns hunt off)
+                        local timeoutPounce = not good
+                        log(string.format("hunt pounce id=%s d=%.1f ring=%.1f sp=%s pct=%s stam=%s focus=%.1f held=%.1f%s pos=%.0f,%.0f", tostring(bestId), bestD, ringR, tostring(best.sp), tostring(pct), tostring(best.stam), holdT, now - heldSince, timeoutPounce and " MAX" or "", root.Position.X, root.Position.Z))
+                        nextTry = os.clock() + CFG.pounceCooldown
+                        wasHeld = false
+                        task.wait(0.9)
+                        -- re-enable hunt immediately after the pounce (only the pounce is on cooldown)
+                        if alive() and lp:GetAttribute("Carrying") ~= true and isDay() and not huntHeld() then
+                            tapF()
+                            task.wait(0.12)
+                            if huntHeld() then heldSince = os.clock(); wasHeld = true end
                         end
                     end
-                    task.wait(0.08)
+                    task.wait(0.06)
                 end
             else
-                if not huntOn and now >= nextTry then huntEnable() end
+                focusId = nil
+                if not held then
+                    if now >= nextTry then
+                        tapF()
+                        task.wait(0.12)
+                        if huntHeld() then heldSince = os.clock(); wasHeld = true end
+                    end
+                end
                 local targetZ = midZ
                 if root.Position.Z > targetZ then
                     hum:MoveTo(Vector3.new(0, root.Position.Y, targetZ))
@@ -572,14 +768,13 @@ local function hunt(zone, timeout)
                     nextLog = now + 2.5
                     local n = 0
                     for _ in pairs(tracked) do n += 1 end
-                    log(string.format("hunt roam zone=%d pos=%.0f,%.0f tracked=%d", zone, root.Position.X, root.Position.Z, n))
+                    log(string.format("hunt roam zone=%d pos=%.0f,%.0f held=%s tracked=%d", zone, root.Position.X, root.Position.Z, tostring(held), n))
                 end
                 task.wait(0.15)
             end
         end
         task.wait(0.05)
     end
-    huntDisable()
     return lp:GetAttribute("Carrying") == true
 end
 
@@ -625,6 +820,40 @@ local function penPoint()
     return bestX, bestZ
 end
 
+-- click the game's own "EQUIP BEST" button in the Tails menu (it uses the full owned-tails data)
+local lastTailUi = 0
+local function equipBestTailUI()
+    if os.clock() - lastTailUi < 30 then return end
+    lastTailUi = os.clock()
+    local pg = lp:FindFirstChild("PlayerGui")
+    local menu = pg and pg:FindFirstChild("TailsMenu", true)
+    local eq = pg and pg:FindFirstChild("EquipBest", true)
+    if not (menu and eq) then return end
+    local before = lp:GetAttribute("TailKey")
+    local function tap6()
+        VIM:SendKeyEvent(true, Enum.KeyCode.Six, false, game)
+        task.wait(0.05)
+        VIM:SendKeyEvent(false, Enum.KeyCode.Six, false, game)
+    end
+    tap6()
+    task.wait(0.75)
+    if menu.Visible then
+        local pos, sz = eq.AbsolutePosition, eq.AbsoluteSize
+        local x, y = pos.X + sz.X / 2, pos.Y + sz.Y / 2
+        VIM:SendMouseButtonEvent(x, y, 0, true, game, 1)
+        task.wait(0.08)
+        VIM:SendMouseButtonEvent(x, y, 0, false, game, 1)
+        task.wait(0.6)
+        if menu.Visible then tap6(); task.wait(0.4) end
+        local after = lp:GetAttribute("TailKey")
+        if after ~= before then
+            log("best tail equipped via UI: " .. tostring(before) .. " -> " .. tostring(after))
+        end
+    else
+        log("equipBestTailUI: tails menu did not open")
+    end
+end
+
 local lastPenBest = 0
 local lastBoost = 0
 local function deposit()
@@ -644,6 +873,12 @@ local function deposit()
                 if pb then pb:FireServer() end
             end
             log("deposit ok income=" .. string.format("%.1f", attr("Income", 0)))
+            if os.clock() - lastPenBest > 3 then
+                lastPenBest = os.clock()
+                local pb2 = Remotes:FindFirstChild("PenEquipBest")
+                if pb2 then pcall(function() pb2:FireServer() end) end
+                equipBestTailUI()
+            end
             return true
         end
     end
@@ -911,7 +1146,12 @@ task.spawn(function()
                 return
             end
             if not CFG.autoHunt then task.wait(0.5); return end
-            local zone = bestZone()
+            local maxZone = bestZone()
+            local specialZone = recentSpecialZone(maxZone)
+            local zone = specialZone or maxZone
+            if specialZone and zone ~= state:match("hunt%-zone(%d+)") then
+                log("diverting to zone " .. tostring(specialZone) .. " for a special spawn")
+            end
             -- push-train on the track only while the next zone is close (>= trainNearFrac of its needs)
             if CFG.trainTillNext and zone < ZONE_MAX then
                 local nz = zone + 1
@@ -947,6 +1187,16 @@ task.spawn(function()
             end
             if lp:GetAttribute("Training") == true then
                 stopTrain()
+            end
+            if state == "boot" then
+                local r0 = getChar()
+                if r0 and r0.Position.Z < -200 then
+                    -- started inside a zone: walk out to the hub and back in so spawn events (species data) are re-sent
+                    log("re-entering from hub to refresh beast species data")
+                    navTo(HUB_GATE_X, HUB_GATE_Z, 30, 8)
+                    task.wait(0.2)
+                    return
+                end
             end
             if state ~= ("goto-zone" .. zone) then
                 state = "goto-zone" .. zone
