@@ -1,7 +1,7 @@
 --=====================================================================
 --  WIP2  |  Grow Tails! automation  |  v0.2.0
 --=====================================================================
-local WIP2_VERSION = "0.8.4"
+local WIP2_VERSION = "0.8.5"
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -135,13 +135,38 @@ onClient("BeastSnap", function(payload)
     local now = os.clock()
     for i, id in ipairs(ids) do
         local b = ensureBeast(id)
-        b.x = xs[i]
-        b.z = zs[i]
+        local nx, nz = xs[i], zs[i]
+        if b.x and b.t then
+            local dt = now - b.t
+            if dt > 0.01 then
+                local vx = (nx - b.x) / dt
+                local vz = (nz - b.z) / dt
+                local sp = math.sqrt(vx * vx + vz * vz)
+                if sp > 140 then
+                    vx, vz = vx / sp * 140, vz / sp * 140
+                end
+                if b.vx then
+                    b.vx = b.vx * 0.45 + vx * 0.55
+                    b.vz = b.vz * 0.45 + vz * 0.55
+                else
+                    b.vx, b.vz = vx, vz
+                end
+            end
+        end
+        b.x = nx
+        b.z = nz
         b.h = hs[i]
         b.cs = ss[i]
         b.t = now
     end
 end)
+
+-- predicted beast position (small lead from velocity) for a smooth chase
+local function beastPos(b, now)
+    if not b or not b.x then return nil end
+    local lead = math.clamp(now - (b.t or now), 0, 0.16)
+    return b.x + (b.vx or 0) * lead, b.z + (b.vz or 0) * lead
+end
 
 onClient("BeastEvent", function(kind, p)
     if type(p) ~= "table" or type(p.id) ~= "number" then return end
@@ -390,7 +415,7 @@ local function navTo(tx, tz, timeout, tol, stopFn)
             else
                 holdSign = nil
             end
-            hum:MoveTo(Vector3.new(rx + chosenX * 12, root.Position.Y, rz + chosenZ * 12))
+            hum:MoveTo(Vector3.new(rx + chosenX * 24, root.Position.Y, rz + chosenZ * 24))
             if os.clock() - lastLog > 3 then
                 lastLog = os.clock()
                 log(string.format("nav tgt=%.0f,%.0f pos=%.0f,%.0f d=%.0f", tx, tz, rx, rz, dist))
@@ -489,15 +514,19 @@ local function hunt(zone, timeout)
             local best, bestId, bestD = pickTarget(zone)
             if best then
                 if bestD > CFG.pounceRange then
-                    local cdx, cdz = navDir(root.Position.X, root.Position.Z, best.x, best.z)
-                    hum:MoveTo(Vector3.new(root.Position.X + cdx * 12, root.Position.Y, root.Position.Z + cdz * 12))
+                    local px, pz = beastPos(best, now)
+                    local cdx, cdz, cdist = navDir(root.Position.X, root.Position.Z, px or best.x, pz or best.z)
+                    local look = math.min(cdist or 30, 30)
+                    if look < 14 then look = 14 end
+                    hum:MoveTo(Vector3.new(root.Position.X + cdx * look, root.Position.Y, root.Position.Z + cdz * look))
                     if now >= nextLog then
                         nextLog = now + 2.5
                         log(string.format("hunt chase id=%s d=%.0f pos=%.0f,%.0f", tostring(bestId), bestD, root.Position.X, root.Position.Z))
                     end
                     task.wait(0.1)
                 elseif now >= nextTry then
-                    hum:MoveTo(Vector3.new(best.x, root.Position.Y, best.z))
+                    local px3, pz3 = beastPos(best, now)
+                    hum:MoveTo(Vector3.new(px3 or best.x, root.Position.Y, pz3 or best.z))
                     task.wait(0.15)
                     tapF()                         -- hunt on (aim ring)
                     local aimT0 = os.clock()
@@ -506,12 +535,13 @@ local function hunt(zone, timeout)
                         local bb = tracked[bestId]
                         local r2 = getChar()
                         if bb and bb.x and r2 then
-                            local ddx, ddz = bb.x - r2.Position.X, bb.z - r2.Position.Z
+                            local bx2, bz2 = beastPos(bb, os.clock())
+                            local ddx, ddz = (bx2 or bb.x) - r2.Position.X, (bz2 or bb.z) - r2.Position.Z
                             if ddx * ddx + ddz * ddz > (CFG.pounceRange * 1.35) ^ 2 then
                                 lost = true
                                 break
                             end
-                            hum:MoveTo(Vector3.new(bb.x, r2.Position.Y, bb.z))
+                            hum:MoveTo(Vector3.new(bx2 or bb.x, r2.Position.Y, bz2 or bb.z))
                         else
                             lost = true
                             break
@@ -523,7 +553,8 @@ local function hunt(zone, timeout)
                     nextTry = now + CFG.pounceCooldown
                     task.wait(1.0)
                 else
-                    hum:MoveTo(Vector3.new(best.x, root.Position.Y, best.z))
+                    local px2, pz2 = beastPos(best, now)
+                    hum:MoveTo(Vector3.new(px2 or best.x, root.Position.Y, pz2 or best.z))
                     task.wait(0.1)
                 end
             else
