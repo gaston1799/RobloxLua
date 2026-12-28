@@ -1,7 +1,7 @@
 --=====================================================================
 --  WIP2  |  Grow Tails! automation  |  v0.2.0
 --=====================================================================
-local WIP2_VERSION = "0.18.2"
+local WIP2_VERSION = "0.20.2"
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -59,6 +59,7 @@ local SnapCodec = require(Shared.Logic.SnapCodec)
 --=====================================================================
 local CFG = {
     logFile = "wip2.log",
+    masterOn = true,           -- MASTER SWITCH: off = the bot idles (not saved; it always starts ON)
     autoHunt = true,
     autoTrain = true,
     trainTillNext = false,      -- ON = stop hunting and train on the track until the next zone unlocks
@@ -68,6 +69,11 @@ local CFG = {
     chaseSpecials = true,      -- divert to a zone when a Secret/Eternal/Divine beast spawns
     autoSell = false,          -- sell the weakest stash pets (income below sellFrac x the average of your top sellTopN pets)
     sellDryRun = true,         -- log what would be sold without selling
+    sellNewCatches = true,     -- with Auto sell: sell new catches whose income is below sellNewFrac x your pen average
+    sellNewFrac = 1.0,         -- 1.0 = below the pen average
+    sellKeepFirst = true,      -- never sell the first pet you hold of a species (safe for the Index)
+    sellNewMaxRank = 10,       -- rarity cap for new catches (10 = no cap)
+    sellNewMin = 4,            -- walk to the shop once this many sellable new catches are waiting
     sellFrac = 0.25,
     sellTopN = 8,
     sellMaxRank = 4,           -- never sell above this rarity rank (1 Common 2 Uncommon 3 Rare 4 Epic 5 Legendary 6 Mythic 7 Cosmic 8 Secret ...)
@@ -77,6 +83,7 @@ local CFG = {
     autoEggs = true,           -- hold / place / hatch eggs after a deposit
     autoGrowTail = true,       -- grow the tail at the bed
     autoEssence = true,        -- collect essence crystals after a deposit
+    autoQuests = true,         -- walk to the Quest Board to claim finished daily quests
     autoClaims = true,         -- daily / gift / index claims
     autoUpgrades = true,       -- buy upgrades in order
     autoTailEquip = true,      -- equip the best tail
@@ -122,12 +129,14 @@ loadSettings()
 -- LOGGING
 --=====================================================================
 local logLines = 0
+local trackEvent = nil
 local function log(...)
     local n = select("#", ...)
     local parts = {}
     for i = 1, n do parts[i] = tostring(select(i, ...)) end
     local s = table.concat(parts, " ")
     print("[WIP2] " .. s)
+    if trackEvent then pcall(trackEvent, s) end
     if CFG.logFile and type(appendfile) == "function" then
         logLines += 1
         if logLines >= 6000 then
@@ -480,6 +489,7 @@ local function navTo(tx, tz, timeout, tol, stopFn)
     local lastLog = 0
     while os.clock() - t0 < (timeout or 20) do
         if not alive() then return false end
+        if CFG.masterOn == false then return false end
         if stopFn and stopFn() then return false end
         local root, hum = getChar()
         if root and hum and hum.Health > 0 then
@@ -642,7 +652,7 @@ local function notePet(uid, rec)
     uid = tonumber(uid)
     if not uid then return end
     if type(rec) == "table" and type(rec.s) == "number" then
-        petInfo[uid] = { s = rec.s, egg = eggPet(rec) }
+        petInfo[uid] = { s = rec.s, egg = eggPet(rec), rec = rec }
     elseif type(rec) == "number" then
         local old = petInfo[uid]
         petInfo[uid] = { s = rec, egg = old and old.egg or false }
@@ -664,6 +674,8 @@ onClient("DataDelta", function(payload)
                         goneUid[uid] = true
                     end
                 end
+            elseif path[1] == "LifetimeCash" and type(val) == "number" then
+                _G.WIP2_LIFE = val
             elseif path[1] == "Locks" then
                 if path[2] ~= nil then
                     lockedUid[tonumber(path[2]) or -1] = (val == true) or nil
@@ -1040,7 +1052,7 @@ end
 -- short race: join once per race; captures made while joined score points
 local lastRaceId = nil
 local function raceTick()
-    if not CFG.autoRace then return end
+    if not CFG.autoRace or CFG.masterOn == false then return end
     local ph = workspace:GetAttribute("ShortRacePhase")
     if ph ~= "intro" and ph ~= "run" then return end
     if lp:GetAttribute("RaceIn") == true then return end
@@ -1125,6 +1137,7 @@ local function hunt(zone, timeout)
     local midZ = (zLo + zHi) * 0.5
     while os.clock() - t0 < (timeout or 60) do
         if not alive() then return false end
+        if CFG.masterOn == false then return false end
         if lp:GetAttribute("Carrying") == true then return true end
         if not isDay() then log("hunt: night fell"); return false end
         local root, hum = getChar()
@@ -1646,6 +1659,43 @@ end
 
 -- AUTO SELL: sell the lowest earners the Backpack shows ($/s on each card) once the stash is nearly full
 local sellBad = {}
+
+-- pen pets' income in base units (species income x mult, from the plot attributes) and the factor the game then applies
+local OddsM
+local function incomeOfRec(rec)
+    local base = BeastsCfg and BeastsCfg.list[rec.s] and BeastsCfg.list[rec.s].income
+    if not (FuseRulesM and BeastsCfg) then eggPet({}) end
+    if not OddsM then pcall(function() OddsM = require(Shared.Config.Odds) end) end
+    if FuseRulesM and BeastsCfg and OddsM then
+        local ok, v = pcall(FuseRulesM.baseIncome, BeastsCfg, OddsM, rec)
+        if ok and type(v) == "number" then return v end
+    end
+    return base
+end
+
+local function penStats()
+    local pm = plotModel()
+    if not pm then return nil end
+    if not BeastsCfg then eggPet({}) end
+    if not BeastsCfg then return nil end
+    local list, sum = {}, 0
+    for i = 1, 10 do
+        local desc = pm:GetAttribute("P" .. i)
+        if type(desc) == "string" then
+            local sp = tonumber(string.match(desc, "^(%d+)"))
+            local mult = tonumber(string.match(desc, "^%d+|[^|]*|([^|]*)"))
+            local b = sp and BeastsCfg.list[sp]
+            if b and mult then
+                list[#list + 1] = b.income * mult
+                sum += b.income * mult
+            end
+        end
+    end
+    if #list == 0 then return nil end
+    local total = attr("Income", 0)
+    return { avg = sum / #list, n = #list, k = (sum > 0 and total > 0) and total / sum or 1 }
+end
+
 local function planSell()
     local ui = scanStashUI()
     if not ui then return nil end
@@ -1667,6 +1717,8 @@ local function planSell()
     local sum = 0
     for i = 1, n do sum += all[i].rateN end
     local avg = sum / n
+    local ps = penStats()
+    if ps and ps.avg * ps.k > avg then avg = ps.avg * ps.k end   -- the cards can be older than your pen
     local bestOf = {}
     for _, e in ipairs(all) do if not bestOf[e.name] then bestOf[e.name] = e.uid end end
     local cands = {}
@@ -1747,6 +1799,168 @@ local function sellSession()
     return totalSold > 0
 end
 
+
+-- remember every pet while it sits in the pen (uid -> species / income): pets that get bumped out of the pen land in the stash with no other record
+_G.WIP2_PENSNAP = _G.WIP2_PENSNAP or {}
+local penSnap = _G.WIP2_PENSNAP
+task.spawn(function()
+    while alive() do
+        pcall(function()
+            local pm = plotModel()
+            if pm and BeastsCfg then
+                for i = 1, 10 do
+                    local pid = tonumber(pm:GetAttribute("PId" .. i))
+                    local desc = pm:GetAttribute("P" .. i)
+                    if pid and type(desc) == "string" then
+                        local sp = tonumber(string.match(desc, "^(%d+)"))
+                        local mult = tonumber(string.match(desc, "^%d+|[^|]*|([^|]*)"))
+                        local b = sp and BeastsCfg.list[sp]
+                        if b and mult then penSnap[pid] = { sp = sp, inc = b.income * mult } end
+                    end
+                end
+            end
+        end)
+        task.wait(2)
+    end
+end)
+
+local sellSeen = {}
+local function sellNewCatches(force)
+    if CFG.autoSell ~= true or CFG.sellNewCatches == false then return false end
+    local ps = penStats()
+    if not ps or not stashSet then return false end
+    if not BeastsCfg then eggPet({}) end
+    local okS, SellRulesM = pcall(require, Shared.Logic.SellRules)
+    if not (okS and BeastsCfg) then return false end
+    local cutoff = (CFG.sellNewFrac or 1) * ps.avg
+    -- species we already hold (cards + known records): never sell the first one of a species
+    local held = {}
+    local ui = scanStashUI()
+    local byName = {}
+    for _, v in pairs(BeastsCfg.list) do if v.name then byName[v.name] = v end end
+    if ui then
+        for _, e in ipairs(ui) do
+            local b = byName[e.name]
+            if b then held[b.name] = (held[b.name] or 0) + 1 end
+        end
+    end
+    local picks = {}
+    local entries = {}
+    for uid in pairs(stashSet) do
+        local info = petInfo[uid]
+        local snap = penSnap[uid]
+        if info and info.rec then
+            entries[uid] = { sp = info.rec.s, inc = incomeOfRec(info.rec), egg = info.egg }
+        elseif snap then
+            entries[uid] = { sp = snap.sp, inc = snap.inc, egg = false }
+        end
+    end
+    for uid, e in pairs(entries) do
+        local b = BeastsCfg.list[e.sp]
+        if b then held[b.name] = (held[b.name] or 0) + 1 end
+    end
+    local pmH = plotModel()
+    if pmH then
+        for i = 1, 10 do
+            local d0 = pmH:GetAttribute("P" .. i)
+            local sp0 = type(d0) == "string" and tonumber(string.match(d0, "^(%d+)"))
+            local b0 = sp0 and BeastsCfg.list[sp0]
+            if b0 then held[b0.name] = (held[b0.name] or 0) + 1 end
+        end
+    end
+    for uid, e in pairs(entries) do
+        if not e.egg and not lockedUid[uid] and not sellBad[uid] and not usedUid[uid] and not sellSeen[uid] then
+            local b = BeastsCfg.list[e.sp]
+            local inc = e.inc
+            local rank = b and table.find(SellRulesM.order, b.rarity) or 99
+            if force then log(string.format("  eval #%d %s (%s rank %d) income=%s cutoff=%.0f held=%d", uid, b and b.name or "?", b and b.rarity or "?", rank, tostring(inc and math.floor(inc)), cutoff, b and held[b.name] or 0)) end
+            if b and inc then
+                if rank <= (CFG.sellNewMaxRank or 10) and inc < cutoff and (CFG.sellKeepFirst == false or (held[b.name] or 0) >= 2) then
+                    picks[#picks + 1] = { uid = uid, name = b.name, rarity = b.rarity, inc = inc }
+                end
+            end
+        end
+    end
+    if #picks < (force and 1 or (CFG.sellNewMin or 4)) then return false end
+    table.sort(picks, function(a, b) return a.inc < b.inc end)
+    log(string.format("auto sell new catches%s: %d pets below %.0f%% of the pen average (%s/s of %d pen pets)",
+        CFG.sellDryRun and " [DRY RUN]" or "", #picks, (CFG.sellNewFrac or 1) * 100, string.format("%.0f", ps.avg), ps.n))
+    for i = 1, math.min(6, #picks) do
+        log(string.format("  %s %s #%d income %.0f vs cutoff %.0f", CFG.sellDryRun and "would sell" or "selling", picks[i].name, picks[i].uid, picks[i].inc, cutoff))
+    end
+    if CFG.sellDryRun then
+        for _, pk in ipairs(picks) do sellSeen[pk.uid] = true end
+        return false
+    end
+    local ss = HubShape.sellShop
+    local stopFn = function() return not isDay() or not alive() end
+    local root = getChar()
+    if root and root.Position.Z < -140 then navTo(HUB_GATE_X, HUB_GATE_Z, 40, 8, stopFn) end
+    if not (ss and navTo(ss.x, ss.z, 40, math.max(4, (ss.reach or 12) * 0.5), stopFn)) then
+        log("auto sell: could not reach the sell shop")
+        return false
+    end
+    local sm = Remotes:FindFirstChild("SellMany")
+    if not sm then return false end
+    local sold, refused = 0, 0
+    local i = 1
+    while i <= #picks do
+        local chunk = {}
+        for j = i, math.min(i + 49, #picks) do chunk[#chunk + 1] = picks[j].uid end
+        sm:FireServer(chunk)
+        task.wait(1.6)
+        for _, uid in ipairs(chunk) do
+            sellSeen[uid] = true
+            if goneUid[uid] then usedUid[uid] = true; sold += 1 else sellBad[uid] = true; refused += 1 end
+        end
+        i += 50
+    end
+    log(string.format("auto sell new catches: %d sold, %d refused", sold, refused))
+    return sold > 0
+end
+
+
+-- DAILY QUESTS: the server only takes DailyClaim near the Quest Board in the hub, so walk there when a quest is done
+local QUEST_X, QUEST_Z = -116, -118
+local lastQuestTry = 0
+local function questsReady()
+    local n = 0
+    for i = 1, 3 do
+        local goal = tonumber(lp:GetAttribute("DQ" .. i .. "Goal"))
+        local cur = tonumber(lp:GetAttribute("DQ" .. i .. "Cur")) or 0
+        if goal and cur >= goal and lp:GetAttribute("DQ" .. i .. "Claimed") ~= true then n += 1 end
+    end
+    return n
+end
+local function questSession()
+    if CFG.autoClaims == false or CFG.autoQuests == false then return false end
+    if os.clock() - lastQuestTry < 180 then return false end
+    local n = questsReady()
+    if n == 0 then return false end
+    lastQuestTry = os.clock() + 0
+    log("quest session: " .. n .. " daily quest(s) ready, walking to the Quest Board")
+    local stopFn = function() return not isDay() or not alive() end
+    local root = getChar()
+    if root and root.Position.Z < -140 then navTo(HUB_GATE_X, HUB_GATE_Z, 40, 8, stopFn) end
+    if not navTo(QUEST_X, QUEST_Z, 40, 6, stopFn) then
+        log("quest session: could not reach the board")
+        return true
+    end
+    local r = Remotes:FindFirstChild("DailyClaim")
+    if r then
+        for i = 1, 3 do
+            local goal = tonumber(lp:GetAttribute("DQ" .. i .. "Goal"))
+            local cur = tonumber(lp:GetAttribute("DQ" .. i .. "Cur")) or 0
+            if goal and cur >= goal and lp:GetAttribute("DQ" .. i .. "Claimed") ~= true then
+                pcall(function() r:FireServer(i) end)
+                task.wait(1.2)
+                log(string.format("quest %d claim -> claimed=%s", i, tostring(lp:GetAttribute("DQ" .. i .. "Claimed"))))
+            end
+        end
+    end
+    return true
+end
+
 local lastStashSession = 0
 local function stashSession()
     if os.clock() - lastStashSession < 90 then return false end
@@ -1799,6 +2013,18 @@ task.spawn(function()
     end)
     while alive() do
         local ok, err = pcall(function()
+            if CFG.masterOn == false then
+                if state ~= "paused" then
+                    state = "paused"
+                    log("MASTER OFF: paused")
+                    if huntHeld() then tapF() end
+                    if lp:GetAttribute("Training") == true then stopTrain() end
+                    setSlow(false)
+                end
+                task.wait(0.4)
+                return
+            end
+            if state == "paused" then state = "boot"; log("MASTER ON: resumed") end
             local ph = phase()
             if ph ~= "day" then
                 state = "night-train"
@@ -1830,6 +2056,8 @@ task.spawn(function()
                         autoFuse()
                         doClaims()
                         doUpgrades()
+                        pcall(sellNewCatches)
+                        pcall(questSession)
                     end
                 end
                 task.wait(0.2)
@@ -1924,6 +2152,8 @@ task.spawn(function()
                         autoFuse()
                         doClaims()
                         doUpgrades()
+                        pcall(sellNewCatches)
+                        pcall(questSession)
                     end
                 end
             end
@@ -2039,6 +2269,67 @@ if true then
 end
 
 
+
+--=====================================================================
+-- INCOME TRACKER: what actually moves the Income number
+--=====================================================================
+local function human(n)
+    n = tonumber(n) or 0
+    local a = math.abs(n)
+    if a >= 1e12 then return string.format("%.2fT", n / 1e12) end
+    if a >= 1e9 then return string.format("%.2fB", n / 1e9) end
+    if a >= 1e6 then return string.format("%.2fM", n / 1e6) end
+    if a >= 1e3 then return string.format("%.1fK", n / 1e3) end
+    return string.format("%.0f", n)
+end
+local EVT_KEYS = { "deposit ok", "fuse result", "auto sell: done", "gotoZone", "hubhop", "claims fired", "upgrade", "tail grow", "equip", "capture me", "SPECIAL", "best zone", "essence collected", "egg", "hatch" }
+local lastEvt, lastEvtAt = "start", os.clock()
+trackEvent = function(msg)
+    for _, k in ipairs(EVT_KEYS) do
+        if string.find(msg, k, 1, true) then
+            lastEvt = string.sub(msg, 1, 64)
+            lastEvtAt = os.clock()
+            return
+        end
+    end
+end
+local incomeHist = {}
+local INCOME_CSV = "wip2-income.csv"
+if type(isfile) == "function" and type(writefile) == "function" then
+    pcall(function() if not isfile(INCOME_CSV) then writefile(INCOME_CSV, "time,income,delta_pct,zone,state,cause\n") end end)
+end
+task.spawn(function()
+    local last = attr("Income", 0)
+    local lastReport, lifeAt, lifeBase = os.clock(), os.clock(), _G.WIP2_LIFE
+    while alive() do
+        task.wait(3)
+        local inc = attr("Income", 0)
+        if last > 0 and inc > 0 and math.abs(inc - last) >= last * 0.005 then
+            local cause = (os.clock() - lastEvtAt < 20) and lastEvt or "other"
+            local pct = (inc / last - 1) * 100
+            local z = 0
+            pcall(function() z = bestZone() end)
+            log(string.format("income %s/s -> %s/s (%+.1f%%) | %s", human(last), human(inc), pct, cause))
+            incomeHist[#incomeHist + 1] = { t = os.clock(), from = last, to = inc, pct = pct, cause = cause }
+            if #incomeHist > 300 then table.remove(incomeHist, 1) end
+            if type(appendfile) == "function" then
+                pcall(appendfile, INCOME_CSV, string.format("%.0f,%.0f,%.2f,%d,%s,%s\n", os.clock(), inc, pct, z, tostring(state), (string.gsub(cause, ",", ";"))))
+            end
+        end
+        last = inc
+        if os.clock() - lastReport >= 300 then
+            local life = _G.WIP2_LIFE
+            if life and lifeBase and os.clock() > lifeAt then
+                local perMin = (life - lifeBase) / ((os.clock() - lifeAt) / 60)
+                log(string.format("income report: Income %s/s | cash earned %s/min over the last %.0f min (lifetime %s)", human(inc), human(perMin), (os.clock() - lifeAt) / 60, human(life)))
+            else
+                log(string.format("income report: Income %s/s", human(inc)))
+            end
+            lifeAt, lifeBase, lastReport = os.clock(), life, os.clock()
+        end
+    end
+end)
+
 --=====================================================================
 -- SETTINGS PANEL (RightShift hides / shows)
 --=====================================================================
@@ -2046,8 +2337,8 @@ local UIS = game:GetService("UserInputService")
 local HttpService = game:GetService("HttpService")
 local SAVE_KEYS = {
     "autoHunt", "autoTrain", "trainTillNext", "chaseSpecials", "useHubHop", "autoRace", "useAbility",
-    "autoFuse", "autoEggs", "autoGrowTail", "autoEssence", "autoClaims", "autoUpgrades", "autoTailEquip",
-    "antiKickIdle", "antiKickInput", "autoSell", "sellDryRun", "sellFrac", "sellTopN", "sellMaxRank", "sellStartAt", "sellTargetAt", "pouncePct", "trainNearFrac", "zoneCap", "fuseStartAt", "fuseStopAt",
+    "autoFuse", "autoEggs", "autoGrowTail", "autoEssence", "autoClaims", "autoQuests", "autoUpgrades", "autoTailEquip",
+    "antiKickIdle", "antiKickInput", "autoSell", "sellDryRun", "sellNewCatches", "sellKeepFirst", "sellNewMaxRank", "sellNewFrac", "sellNewMin", "sellFrac", "sellTopN", "sellMaxRank", "sellStartAt", "sellTargetAt", "pouncePct", "trainNearFrac", "zoneCap", "fuseStartAt", "fuseStopAt",
 }
 local function saveSettings()
     if type(writefile) ~= "function" then return end
@@ -2074,6 +2365,7 @@ local SECTIONS = {
         { "t", "autoGrowTail", "Grow tail" },
         { "t", "autoEggs", "Eggs" },
         { "t", "autoClaims", "Claims" },
+        { "t", "autoQuests", "Daily quests (walk to board)" },
         { "t", "autoUpgrades", "Upgrades" },
         { "t", "autoTailEquip", "Equip best tail" },
     } },
@@ -2085,6 +2377,11 @@ local SECTIONS = {
     { "Auto sell (weakest stash pets)", {
         { "t", "autoSell", "Auto sell" },
         { "t", "sellDryRun", "Dry run (log only)" },
+        { "t", "sellNewCatches", "Sell new catches" },
+        { "t", "sellKeepFirst", "...keep 1st of a species" },
+        { "n", "sellNewFrac", "...below x pen avg", 0.1, 1.5, 0.1, "%.1f" },
+        { "n", "sellNewMaxRank", "...max rarity (10=all)", 1, 10, 1, "%d" },
+        { "n", "sellNewMin", "...once this many wait", 1, 20, 1, "%d" },
         { "n", "sellFrac", "Sell below x top avg", 0.05, 1, 0.05, "%.2f" },
         { "n", "sellTopN", "Top N pets for avg", 3, 20, 1, "%d" },
         { "n", "sellMaxRank", "Max rarity (4=Epic)", 1, 10, 1, "%d" },
@@ -2296,6 +2593,8 @@ local okUI, errUI = pcall(function()
         plus.MouseButton1Click:Connect(function() bump(1) end)
     end
 
+    header("Master (RightCtrl)")
+    toggleRow("masterOn", "AUTOPLAY - master switch")
     for _, sec in ipairs(SECTIONS) do
         header(sec[1])
         for _, it in ipairs(sec[2]) do
@@ -2335,6 +2634,11 @@ local okUI, errUI = pcall(function()
     end)
     conns[#conns + 1] = UIS.InputBegan:Connect(function(i, gp)
         if not gp and i.KeyCode == Enum.KeyCode.RightShift then main.Visible = not main.Visible end
+        if not gp and i.KeyCode == Enum.KeyCode.RightControl then
+            CFG.masterOn = not (CFG.masterOn == true)
+            for _, fn in ipairs(refreshers) do fn() end
+            log("master " .. (CFG.masterOn and "ON" or "OFF") .. " (hotkey)")
+        end
     end)
 
     -- live status line
@@ -2349,7 +2653,7 @@ local okUI, errUI = pcall(function()
             local ok, txt = pcall(function()
                 local z = bestZone()
                 if (CFG.zoneCap or 0) > 0 then z = math.min(z, CFG.zoneCap) end
-                return string.format("%s  |  zone %d  |  %s  |  stash ~%s/200", tostring(state), z, phase(), stashTxt)
+                return string.format("%s%s  |  zone %d  |  %s\nincome %s/s  |  stash ~%s/200", (CFG.masterOn == false) and "PAUSED - " or "", tostring(state), z, phase(), human(attr("Income", 0)), stashTxt)
             end)
             status.Text = ok and txt or "..."
             task.wait(0.5)
@@ -2372,6 +2676,10 @@ _G.WIP2 = {
     navTo = navTo,
     autoFuse = autoFuse,
     sellPlan = planSell,
+    sellNew = sellNewCatches,
+    dbg = function() return petInfo, stashSet, BeastsCfg end,
+    penStats = penStats,
+    incomeHistory = function() return incomeHist end,
     sellNow = sellSession,
     stop = stopMe,
     deposit = deposit,
