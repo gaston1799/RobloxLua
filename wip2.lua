@@ -1,7 +1,7 @@
 --=====================================================================
 --  WIP2  |  Grow Tails! automation  |  v0.2.0
 --=====================================================================
-local WIP2_VERSION = "0.16.0"
+local WIP2_VERSION = "0.18.2"
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -26,8 +26,11 @@ if _G.WIP2 and type(_G.WIP2) == "table" and type(_G.WIP2.stop) == "function" the
 end
 local TOKEN = { dead = false }
 local conns = {}
+local cleanups = {}
 local function stopMe()
     TOKEN.dead = true
+    for _, fn in ipairs(cleanups) do pcall(fn) end
+    table.clear(cleanups)
     for _, c in ipairs(conns) do
         pcall(function() c:Disconnect() end)
     end
@@ -58,12 +61,30 @@ local CFG = {
     logFile = "wip2.log",
     autoHunt = true,
     autoTrain = true,
-    trainTillNext = true,       -- stay on the track until the next zone's requirements are met
+    trainTillNext = false,      -- ON = stop hunting and train on the track until the next zone unlocks
     trainNearFrac = 0.65,       -- only push-train when the next zone is at least this close
     antiKickIdle = true,
     antiKickInput = true,
+    chaseSpecials = true,      -- divert to a zone when a Secret/Eternal/Divine beast spawns
+    autoSell = false,          -- sell the weakest stash pets (income below sellFrac x the average of your top sellTopN pets)
+    sellDryRun = true,         -- log what would be sold without selling
+    sellFrac = 0.25,
+    sellTopN = 8,
+    sellMaxRank = 4,           -- never sell above this rarity rank (1 Common 2 Uncommon 3 Rare 4 Epic 5 Legendary 6 Mythic 7 Cosmic 8 Secret ...)
+    sellStartAt = 175,         -- start a sell pass when the stash holds this many
+    sellTargetAt = 150,        -- ...and sell down to this many
+    autoFuse = true,           -- fuse trios at the Fuse Machine when the stash is nearly full
+    autoEggs = true,           -- hold / place / hatch eggs after a deposit
+    autoGrowTail = true,       -- grow the tail at the bed
+    autoEssence = true,        -- collect essence crystals after a deposit
+    autoClaims = true,         -- daily / gift / index claims
+    autoUpgrades = true,       -- buy upgrades in order
+    autoTailEquip = true,      -- equip the best tail
+    zoneCap = 0,               -- 0 = hunt the best zone you qualify for; N = never hunt above zone N
     useHubHop = true,          -- HubHop("pen") after a catch, HubHop("pad") back out (hub only)
     autoRace = true,           -- RaceJoin(true) for the short race event (captures score)
+    fuseStartAt = 190,         -- walk to the Fuse Machine once the stash holds this many (cap is 200)
+    fuseStopAt = 150,          -- ...and fuse until it is down to this many
     useAbility = true,         -- fire the equipped beast ability (kind decides when)
     pounceRange = 58,
     pounceCooldown = 3.3,
@@ -75,13 +96,27 @@ local CFG = {
     maxHold = 25,              -- pounce anyway after focusing one target this long
     focusRange = 180,          -- keep chasing the same target within this distance
     runAnimId = "rbxassetid://101389893949611", -- Furry Animation Pack - Run Animation
-    runAnimOn = true,          -- override the game's run animation with runAnimId
+    runAnimOn = false,          -- override the game's run animation with runAnimId
     escapeTimeout = 45,
     visibleRange = 135,        -- ignore targets beyond this (not rendered)
     snapFresh = 2.5,           -- snapshot freshness window
     probeLen = 10,             -- raycast probe length for steering
     deepCutFrac = 0.30,        -- ignore targets in the deepest 30% of a zone (boss post)
 }
+
+-- saved UI settings (wip2-settings.json) override the defaults above
+local SETTINGS_FILE = "wip2-settings.json"
+local function loadSettings()
+    if type(isfile) ~= "function" or type(readfile) ~= "function" then return end
+    local ok, raw = pcall(function() if isfile(SETTINGS_FILE) then return readfile(SETTINGS_FILE) end end)
+    if not ok or type(raw) ~= "string" or raw == "" then return end
+    local ok2, t = pcall(function() return game:GetService("HttpService"):JSONDecode(raw) end)
+    if not ok2 or type(t) ~= "table" then return end
+    for k, v in pairs(t) do
+        if CFG[k] ~= nil and type(CFG[k]) == type(v) then CFG[k] = v end
+    end
+end
+loadSettings()
 
 --=====================================================================
 -- LOGGING
@@ -95,9 +130,11 @@ local function log(...)
     print("[WIP2] " .. s)
     if CFG.logFile and type(appendfile) == "function" then
         logLines += 1
-        if logLines < 9000 then
-            pcall(appendfile, CFG.logFile, string.format("%.1f ", os.clock()) .. s .. "\n")
+        if logLines >= 6000 then
+            logLines = 0
+            if type(writefile) == "function" then pcall(writefile, CFG.logFile, "") end
         end
+        pcall(appendfile, CFG.logFile, string.format("%.1f ", os.clock()) .. s .. "\n")
     end
 end
 if CFG.logFile and type(writefile) == "function" then
@@ -291,6 +328,7 @@ local function tailNoteKey(key)
 end
 
 local function checkBestTail()
+    if CFG.autoTailEquip == false then return end
     local okb, best = pcall(Beasts.bestTailKey, ownTails)
     if okb and type(best) == "string" and best ~= lp:GetAttribute("TailKey") then
         local eq = Remotes:FindFirstChild("EquipTails")
@@ -581,10 +619,33 @@ end)
 --=====================================================================
 local petInfo = {}
 local stashList = {}
-local function notePet(uid, sp)
+local lockedUid, badUid = {}, {}
+local stashSet, stashAt = nil, nil   -- authoritative stash membership, from the server's Stash updates
+if type(_G.WIP2_STASH) == "table" then stashSet, stashAt = _G.WIP2_STASH.set, os.clock(); stashList = _G.WIP2_STASH.list end
+local goneUid = {}                   -- uids the server deleted (sold / fused)
+local FuseRulesM, BeastsCfg
+local function eggPet(rec)
+    if not FuseRulesM then
+        pcall(function()
+            FuseRulesM = require(Shared.Logic.FuseRules)
+            BeastsCfg = require(Shared.Config.Beasts)
+        end)
+    end
+    if FuseRulesM and BeastsCfg and type(rec) == "table" then
+        local ok, r = pcall(FuseRulesM.isEggPet, BeastsCfg, rec)
+        if ok then return r == true end
+    end
+    return type(rec) == "table" and (rec.src == "egg" or rec.v ~= nil)
+end
+
+local function notePet(uid, rec)
     uid = tonumber(uid)
-    if uid and type(sp) == "number" then
-        petInfo[uid] = { s = sp }
+    if not uid then return end
+    if type(rec) == "table" and type(rec.s) == "number" then
+        petInfo[uid] = { s = rec.s, egg = eggPet(rec) }
+    elseif type(rec) == "number" then
+        local old = petInfo[uid]
+        petInfo[uid] = { s = rec, egg = old and old.egg or false }
     end
 end
 
@@ -597,17 +658,28 @@ onClient("DataDelta", function(payload)
                 local uid = tonumber(path[2])
                 if uid then
                     if type(val) == "table" then
-                        notePet(uid, val.s)
+                        notePet(uid, val)
                     else
                         petInfo[uid] = nil
+                        goneUid[uid] = true
                     end
+                end
+            elseif path[1] == "Locks" then
+                if path[2] ~= nil then
+                    lockedUid[tonumber(path[2]) or -1] = (val == true) or nil
+                elseif type(val) == "table" then
+                    lockedUid = {}
+                    for k, v in pairs(val) do if v == true then lockedUid[tonumber(k) or -1] = true end end
                 end
             elseif path[1] == "Stash" and type(val) == "table" then
                 stashList = {}
+                stashSet = {}
+                stashAt = os.clock()
                 for _, v in pairs(val) do
                     local uid = tonumber(v)
-                    if uid then stashList[#stashList + 1] = uid end
+                    if uid then stashList[#stashList + 1] = uid; stashSet[uid] = true end
                 end
+                _G.WIP2_STASH = { set = stashSet, list = stashList }
             end
         end
     end
@@ -633,40 +705,113 @@ local function syncPenPets()
     end
 end
 
+-- the Backpack panel lists every stash pet as a card named "Pet<uid>" (species name, income, IN PEN, Fav)
+local RATE_SUF = { K = 1e3, M = 1e6, B = 1e9, T = 1e12, Qa = 1e15, Qi = 1e18, Sx = 1e21, Sp = 1e24, Oc = 1e27, No = 1e30, Dc = 1e33 }
+local function parseRate(t)
+    local n, suf = string.match(t or "", "%$([%d%.]+)(%a*)/s")
+    n = tonumber(n)
+    if not n then return nil end
+    return n * (RATE_SUF[suf] or 1)
+end
+
+local function scanStashUI()
+    local pg = lp:FindFirstChild("PlayerGui")
+    local bp = pg and pg:FindFirstChild("GT_Menu_Backpack")
+    local cards = bp and bp:FindFirstChild("Cards", true)
+    if not cards then return nil end
+    local list = {}
+    for _, c in ipairs(cards:GetChildren()) do
+        local uid = tonumber(string.match(c.Name, "^Pet(%d+)$"))
+        local pen0 = c:FindFirstChild("InPen", true)
+        local inPen0 = pen0 and pen0.Visible == true
+        if uid and (inPen0 or not stashSet or stashSet[uid]) then
+            local nm = c:FindFirstChild("Name", true)
+            local pen = c:FindFirstChild("InPen", true)
+            local fav = c:FindFirstChild("Fav", true)
+            local rate = c:FindFirstChild("Rate", true)
+            list[#list + 1] = {
+                uid = uid,
+                name = nm and nm.Text or "?",
+                rate = rate and rate.Text or "",
+                rateN = rate and parseRate(rate.Text) or nil,
+                inPen = pen and pen.Visible == true,
+                fav = fav and fav.Visible == true,
+            }
+        end
+    end
+    return list
+end
+
 local lastFuseTry = 0
+local lastFuseUids = nil
+local lastFuseDiag = nil
+_G.WIP2_USED = _G.WIP2_USED or {}
+_G.WIP2_EXTRA = _G.WIP2_EXTRA or 0   -- pets gained since the Backpack cards were built (fuse results + deposits)
+local usedUid = _G.WIP2_USED   -- uids the server already fused away (the Backpack cards are stale while the panel is closed)
+onClient("FuseResult", function(p)
+    _G.WIP2_EXTRA = (_G.WIP2_EXTRA or 0) + 1
+    if lastFuseUids then
+        for _, uid in ipairs(lastFuseUids) do usedUid[uid] = true end
+        lastFuseUids = nil
+    end
+    local t = type(p)
+    local d = tostring(p)
+    if t == "table" then
+        local ks = {}
+        for k, v in pairs(p) do ks[#ks + 1] = tostring(k) .. "=" .. (type(v) == "table" and "tbl" or tostring(v)) end
+        d = table.concat(ks, ",")
+    end
+    log("fuse result: " .. d)
+end)
+
 local function autoFuse()
-    if os.clock() - lastFuseTry < 20 then return end
-    syncPenPets()
-    local pen = {}
-    local pm = plotModel()
-    if pm then
-        for i = 1, 10 do
-            local pid = tonumber(pm:GetAttribute("PId" .. i))
-            if pid then pen[pid] = true end
-        end
+    if CFG.autoFuse == false then return end
+    if os.clock() - lastFuseTry < 6 then return end
+    local ui = scanStashUI()
+    if not ui then return end
+    -- no FuseResult came back for the last attempt: skip that trio from now on
+    if lastFuseUids then
+        for _, uid in ipairs(lastFuseUids) do badUid[uid] = true end
+        log("auto fuse: no result for the last attempt, skipping those pets")
+        lastFuseUids = nil
     end
-    local groups = {}
-    for _, uid in ipairs(stashList) do
-        local info = petInfo[uid]
-        if info and info.s and not pen[uid] then
-            local g = groups[info.s]
-            if not g then g = {}; groups[info.s] = g end
-            g[#g + 1] = uid
-        end
-    end
-    for sp, uids in pairs(groups) do
-        if #uids >= 3 then
-            local fg = Remotes:FindFirstChild("FuseGo")
-            if fg then
-                lastFuseTry = os.clock()
-                fg:FireServer("same", uids[1], uids[2], uids[3])
-                log(string.format("auto fuse: species %d uids %d,%d,%d", sp, uids[1], uids[2], uids[3]))
+    local held = tonumber(lp:GetAttribute("HeldUid"))
+    local groups, stashN = {}, 0
+    for _, e in ipairs(ui) do
+        if not e.inPen and not usedUid[e.uid] then
+            stashN += 1
+            local info = petInfo[e.uid]
+            if not e.fav and not lockedUid[e.uid] and not badUid[e.uid] and e.uid ~= held and not (info and info.egg) then
+                local g = groups[e.name]
+                if not g then g = {}; groups[e.name] = g end
+                g[#g + 1] = e.uid
             end
-            return
         end
+    end
+    local bestName, bestN
+    for nm, uids in pairs(groups) do
+        if #uids >= 3 and (not bestN or #uids > bestN) then bestName, bestN = nm, #uids end
+    end
+    if bestName then
+        local uids = groups[bestName]
+        local fg = Remotes:FindFirstChild("FuseGo")
+        if fg then
+            lastFuseTry = os.clock()
+            lastFuseUids = { uids[1], uids[2], uids[3] }
+            fg:FireServer("same", uids[1], uids[2], uids[3])
+            log(string.format("auto fuse: %s x%d (stash %d) uids %d,%d,%d", bestName, bestN, stashN, uids[1], uids[2], uids[3]))
+        end
+        return
+    end
+    if os.clock() - (lastFuseDiag or 0) > 60 then
+        lastFuseDiag = os.clock()
+        local nb = 0
+        for _ in pairs(badUid) do nb += 1 end
+        log(string.format("fuse: no fusable trio. stash=%d skipped-bad=%d", stashN, nb))
     end
 end
 
+local huntRing = 0
 local function pickTarget(zone, preferId)
     local zLo, zHi = zoneRange(zone)
     -- do not chase into the deepest part of the zone (the boss sits at the far end)
@@ -675,14 +820,14 @@ local function pickTarget(zone, preferId)
     if not root then return nil end
     local myX, myZ = root.Position.X, root.Position.Z
     local now = os.clock()
-    local vis = CFG.visibleRange
+    local vis = math.max(CFG.visibleRange, huntRing * 2.2)   -- beasts hold near the ring edge; the ring grows with upgrades
     -- stick with the current focus target while it is still valid (its stamina keeps draining)
     if preferId then
         local b = tracked[preferId]
         if b and b.x and (now - (b.t or 0) < CFG.specialFresh) then
             local dx, dz = b.x - myX, b.z - myZ
             local d2 = dx * dx + dz * dz
-            local fr = CFG.focusRange or vis
+            local fr = math.max(CFG.focusRange or vis, vis)
             local spec = isSpecialSpecies(b.sp)
             if spec and not (b.capBy and b.capBy ~= lp.UserId and (now - (b.capAt or 0)) < 1.6) then
                 -- special beasts (Secret/Eternal/Divine) are chased until caught: no range / depth limit
@@ -974,6 +1119,7 @@ local function hunt(zone, timeout)
     local wasHeld = false
     local focusId, focusSince = nil, 0
     local ringR = ringRange()
+    huntRing = ringR
     local ringAt = os.clock() + 3
     local zLo, zHi = zoneRange(zone)
     local midZ = (zLo + zHi) * 0.5
@@ -987,6 +1133,7 @@ local function hunt(zone, timeout)
             if now >= ringAt then
                 ringAt = now + 3
                 ringR = ringRange()
+                huntRing = ringR
             end
             local held = huntHeld()
             if held and not wasHeld then heldSince = now end
@@ -1057,17 +1204,26 @@ local function hunt(zone, timeout)
                         if huntHeld() then heldSince = os.clock(); wasHeld = true end
                     end
                 end
-                local targetZ = midZ
-                if root.Position.Z > targetZ then
-                    hum:MoveTo(Vector3.new(0, root.Position.Y, targetZ))
+                -- nothing in range: head for the nearest fresh beast in this zone, else the zone middle
+                local nb, nbd
+                for _, ob in pairs(tracked) do
+                    if ob.x and (now - (ob.t or 0) < CFG.specialFresh) and ob.z <= zHi and ob.z >= zLo then
+                        local ddx, ddz = ob.x - root.Position.X, ob.z - root.Position.Z
+                        local dd = ddx * ddx + ddz * ddz
+                        if not nbd or dd < nbd then nb, nbd = ob, dd end
+                    end
+                end
+                if nb then
+                    local cdx, cdz = navDir(root.Position.X, root.Position.Z, nb.x, nb.z)
+                    hum:MoveTo(Vector3.new(root.Position.X + cdx * 30, root.Position.Y, root.Position.Z + cdz * 30))
                 else
-                    hum:MoveTo(Vector3.new(0, root.Position.Y, zHi - 40))
+                    hum:MoveTo(Vector3.new(0, root.Position.Y, midZ))
                 end
                 if now >= nextLog then
                     nextLog = now + 2.5
                     local n = 0
                     for _ in pairs(tracked) do n += 1 end
-                    log(string.format("hunt roam zone=%d pos=%.0f,%.0f held=%s tracked=%d", zone, root.Position.X, root.Position.Z, tostring(held), n))
+                    log(string.format("hunt roam zone=%d pos=%.0f,%.0f held=%s tracked=%d nearest=%s ring=%.0f", zone, root.Position.X, root.Position.Z, tostring(held), n, nbd and string.format("%.0f", math.sqrt(nbd)) or "none", ringR))
                 end
                 task.wait(0.15)
             end
@@ -1187,6 +1343,7 @@ local function deposit()
                     local pb = Remotes:FindFirstChild("PenEquipBest")
                     if pb then pb:FireServer() end
                 end
+                _G.WIP2_EXTRA = (_G.WIP2_EXTRA or 0) + 1
                 log("deposit ok income=" .. string.format("%.1f", attr("Income", 0)))
                 lastPenBest = os.clock()
                 local pb2 = Remotes:FindFirstChild("PenEquipBest")
@@ -1205,6 +1362,7 @@ end
 -- ESSENCE (walk over the crystals on our plot to collect them)
 --=====================================================================
 local function collectEssence()
+    if CFG.autoEssence == false then return end
     if lp:GetAttribute("Carrying") == true then return end
     local pieces = lp:GetAttribute("EssencePieces")
     if type(pieces) ~= "number" or pieces <= 0 then return end
@@ -1279,6 +1437,7 @@ end
 
 local lastGrowNote = 0
 local function autoGrow()
+    if CFG.autoGrowTail == false then return end
     if lp:GetAttribute("Carrying") == true then return end
     local maxStage = GrowCfg.maxStage or 15
     local stage = lp:GetAttribute("TailStage") or 1
@@ -1321,6 +1480,7 @@ end
 --=====================================================================
 local lastClaims = 0
 local function doClaims(force)
+    if CFG.autoClaims == false then return end
     if not force and os.clock() - lastClaims < 300 then return end
     lastClaims = os.clock()
     local function fire(name, ...)
@@ -1359,6 +1519,7 @@ local UPGRADE_ORDER = {
 }
 local lastUpgrades = 0
 local function doUpgrades(force)
+    if CFG.autoUpgrades == false then return end
     if not force and os.clock() - lastUpgrades < 25 then return end
     lastUpgrades = os.clock()
     local r = Remotes:FindFirstChild("BuyUpgrade")
@@ -1395,6 +1556,7 @@ local function nestParts()
 end
 
 local function handleEggs()
+    if CFG.autoEggs == false then return end
     if lp:GetAttribute("Carrying") == true then return end
     local eggs = eggBag()
     if #eggs == 0 then return end
@@ -1437,6 +1599,173 @@ end
 local state = "boot"
 local HUB_GATE_X, HUB_GATE_Z = 0, -135
 
+-- walk to the Fuse Machine (hub) and fuse until the stash has room again; the server wants us next to it
+local FUSE_X, FUSE_Z = -150, -118
+local function stashCountUI()
+    if stashAt and #stashList > 0 then return #stashList end
+    local ui = scanStashUI()
+    if not ui then return nil end
+    local n = 0
+    for _, e in ipairs(ui) do if not e.inPen and not usedUid[e.uid] then n += 1 end end
+    return n + (_G.WIP2_EXTRA or 0)
+end
+
+local lastFuseSession = 0
+local function fuseSession()
+    local n = stashCountUI()
+    if not n then return false end
+    log(string.format("fuse session: stash %d -> target %d, walking to the machine", n, CFG.fuseStopAt or 150))
+    local stopFn = function() return not isDay() or not alive() end
+    local root = getChar()
+    if root and root.Position.Z < -140 then
+        navTo(HUB_GATE_X, HUB_GATE_Z, 40, 8, stopFn)
+    end
+    if not navTo(FUSE_X, FUSE_Z, 40, 5, stopFn) then
+        log("fuse session: could not reach the machine")
+        return false
+    end
+    local t0, idle = os.clock(), 0
+    while alive() and isDay() and os.clock() - t0 < 240 do
+        local cnt = stashCountUI()
+        if not cnt or cnt <= (CFG.fuseStopAt or 150) then break end
+        lastFuseTry = 0
+        local before = lastFuseUids
+        autoFuse()
+        if lastFuseUids == before then
+            idle += 1
+            if idle >= 3 then log("fuse session: nothing fusable left"); break end
+        else
+            idle = 0
+        end
+        task.wait(3.2)
+    end
+    log("fuse session done: stash=" .. tostring(stashCountUI()))
+    return true
+end
+
+
+-- AUTO SELL: sell the lowest earners the Backpack shows ($/s on each card) once the stash is nearly full
+local sellBad = {}
+local function planSell()
+    local ui = scanStashUI()
+    if not ui then return nil end
+    local okB, BeastsCfg2 = pcall(require, Shared.Config.Beasts)
+    local okS, SellRulesM = pcall(require, Shared.Logic.SellRules)
+    if not (okB and okS) then return nil end
+    local byName = {}
+    for _, v in pairs(BeastsCfg2.list) do if v.name then byName[v.name] = v end end
+    local all, stashN = {}, 0
+    for _, e in ipairs(ui) do
+        if e.rateN and not usedUid[e.uid] then
+            all[#all + 1] = e
+            if not e.inPen then stashN += 1 end
+        end
+    end
+    table.sort(all, function(a, b) return a.rateN > b.rateN end)
+    local n = math.min(CFG.sellTopN or 8, #all)
+    if n == 0 then return nil end
+    local sum = 0
+    for i = 1, n do sum += all[i].rateN end
+    local avg = sum / n
+    local bestOf = {}
+    for _, e in ipairs(all) do if not bestOf[e.name] then bestOf[e.name] = e.uid end end
+    local cands = {}
+    for _, e in ipairs(all) do
+        if not e.inPen and not e.fav and not lockedUid[e.uid] and not sellBad[e.uid] and bestOf[e.name] ~= e.uid then
+            local b = byName[e.name]
+            local rank = b and table.find(SellRulesM.order, b.rarity) or 99
+            if rank <= (CFG.sellMaxRank or 4) and e.rateN < (CFG.sellFrac or 0.25) * avg then
+                e.rarity = b and b.rarity or "?"
+                cands[#cands + 1] = e
+            end
+        end
+    end
+    table.sort(cands, function(a, b) return a.rateN < b.rateN end)
+    local need = math.max(0, stashN - (CFG.sellTargetAt or 150))
+    local pick = {}
+    for i = 1, math.min(need, #cands, SellRulesM.maxMany or 200) do pick[i] = cands[i] end
+    return { pick = pick, avg = avg, stashN = stashN, cands = #cands, need = need }
+end
+
+local function sellSession()
+    local plan = planSell()
+    if not plan then return false end
+    if #plan.pick == 0 then
+        log(string.format("auto sell: nothing to sell (stash %d, %d candidates, top%d avg $%.0f/s)", plan.stashN, plan.cands, CFG.sellTopN or 8, plan.avg))
+        return false
+    end
+    local rar = {}
+    for _, e in ipairs(plan.pick) do rar[e.rarity] = (rar[e.rarity] or 0) + 1 end
+    local rs = {}
+    for k, v in pairs(rar) do rs[#rs + 1] = k .. "x" .. v end
+    log(string.format("auto sell plan%s: stash %d -> %d, selling %d (rate $%.0f..$%.0f/s, cutoff $%.0f/s = %.0f%% of top%d avg $%.0f/s) rarities: %s",
+        CFG.sellDryRun and " [DRY RUN]" or "", plan.stashN, plan.stashN - #plan.pick, #plan.pick,
+        plan.pick[1].rateN, plan.pick[#plan.pick].rateN, (CFG.sellFrac or 0.25) * plan.avg, (CFG.sellFrac or 0.25) * 100, CFG.sellTopN or 8, plan.avg, table.concat(rs, " ")))
+    if CFG.sellDryRun then
+        for i = 1, math.min(8, #plan.pick) do
+            local e = plan.pick[i]
+            log(string.format("  would sell #%d %s (%s) %s", e.uid, e.name, e.rarity, e.rate))
+        end
+        return false
+    end
+    local ss = HubShape.sellShop
+    if not ss then log("auto sell: no sell shop position"); return false end
+    local stopFn = function() return not isDay() or not alive() end
+    local root = getChar()
+    if root and root.Position.Z < -140 then navTo(HUB_GATE_X, HUB_GATE_Z, 40, 8, stopFn) end
+    if not navTo(ss.x, ss.z, 40, math.max(4, (ss.reach or 12) * 0.5), stopFn) then
+        log("auto sell: could not reach the sell shop")
+        return false
+    end
+    local sm = Remotes:FindFirstChild("SellMany")
+    if not sm then return false end
+    local totalSold, totalRejected = 0, 0
+    for round = 1, 4 do
+        local pick = plan.pick
+        local i = 1
+        while i <= #pick do
+            local chunk = {}
+            for j = i, math.min(i + 49, #pick) do chunk[#chunk + 1] = pick[j].uid end
+            sm:FireServer(chunk)
+            task.wait(1.6)
+            for _, uid in ipairs(chunk) do
+                if goneUid[uid] then
+                    usedUid[uid] = true
+                    totalSold += 1
+                else
+                    sellBad[uid] = true   -- the server refused it (egg / mutated / protected): never retry
+                    totalRejected += 1
+                end
+            end
+            i += 50
+        end
+        plan = planSell()
+        if not plan or #plan.pick == 0 then break end
+        log(string.format("auto sell: round %d, %d sold so far, %d refused, still need %d", round, totalSold, totalRejected, plan.need))
+    end
+    log(string.format("auto sell: done, %d sold, %d refused by the server", totalSold, totalRejected))
+    return totalSold > 0
+end
+
+local lastStashSession = 0
+local function stashSession()
+    if os.clock() - lastStashSession < 90 then return false end
+    local n = stashCountUI()
+    if not n then return false end
+    local fuseOn = CFG.autoFuse ~= false and n >= (CFG.fuseStartAt or 190)
+    local sellOn = CFG.autoSell == true and n >= (CFG.sellStartAt or 175)
+    if not (fuseOn or sellOn) then return false end
+    lastStashSession = os.clock()
+    state = "stash"
+    if lp:GetAttribute("Training") == true then stopTrain() end
+    if fuseOn then fuseSession() end
+    if CFG.autoSell == true then
+        local n2 = stashCountUI() or n
+        if n2 >= (CFG.sellStartAt or 175) then sellSession() end
+    end
+    return true
+end
+
 local function gotoZone(zone)
     local zLo, zHi = zoneRange(zone)
     local targetZ = zHi + (zLo - zHi) * 0.3
@@ -1473,8 +1802,6 @@ task.spawn(function()
             local ph = phase()
             if ph ~= "day" then
                 state = "night-train"
-                handleEggs()
-                autoGrow()
                 if CFG.autoTrain and lp:GetAttribute("Training") ~= true then
                     if startTrain() then log("night: training started") end
                 end
@@ -1487,6 +1814,9 @@ task.spawn(function()
                     end
                 end
                 task.wait(0.5)
+                return
+            end
+            if lp:GetAttribute("Carrying") ~= true and stashSession() then
                 return
             end
             if lp:GetAttribute("Carrying") == true then
@@ -1508,6 +1838,7 @@ task.spawn(function()
             if not CFG.autoHunt then task.wait(0.5); return end
             setSlow(false)
             local maxZone = bestZone()
+            if (CFG.zoneCap or 0) > 0 then maxZone = math.min(maxZone, CFG.zoneCap) end
             local specialZone = recentSpecialZone(maxZone)
             if specialAlert.zone and os.clock() - specialAlert.t < 75 then
                 if specialAlert.zone <= maxZone then
@@ -1516,6 +1847,7 @@ task.spawn(function()
                     specialAlert.zone = nil
                 end
             end
+            if CFG.chaseSpecials == false then specialZone = nil end
             local zone = specialZone or maxZone
             if specialZone and zone ~= state:match("hunt%-zone(%d+)") then
                 log("diverting to zone " .. tostring(specialZone) .. " for a special spawn")
@@ -1674,7 +2006,7 @@ end)
 --=====================================================================
 -- ANTI-KICK
 --=====================================================================
-if CFG.antiKickIdle then
+if true then
     pcall(function()
         lp.Idled:Connect(function()
             if not CFG.antiKickIdle then return end
@@ -1688,7 +2020,7 @@ if CFG.antiKickIdle then
     end)
 end
 
-if CFG.antiKickInput then
+if true then
     task.spawn(function()
         while alive() do
             task.wait(45)
@@ -1706,6 +2038,326 @@ if CFG.antiKickInput then
     end)
 end
 
+
+--=====================================================================
+-- SETTINGS PANEL (RightShift hides / shows)
+--=====================================================================
+local UIS = game:GetService("UserInputService")
+local HttpService = game:GetService("HttpService")
+local SAVE_KEYS = {
+    "autoHunt", "autoTrain", "trainTillNext", "chaseSpecials", "useHubHop", "autoRace", "useAbility",
+    "autoFuse", "autoEggs", "autoGrowTail", "autoEssence", "autoClaims", "autoUpgrades", "autoTailEquip",
+    "antiKickIdle", "antiKickInput", "autoSell", "sellDryRun", "sellFrac", "sellTopN", "sellMaxRank", "sellStartAt", "sellTargetAt", "pouncePct", "trainNearFrac", "zoneCap", "fuseStartAt", "fuseStopAt",
+}
+local function saveSettings()
+    if type(writefile) ~= "function" then return end
+    local t = {}
+    for _, k in ipairs(SAVE_KEYS) do t[k] = CFG[k] end
+    pcall(function() writefile(SETTINGS_FILE, HttpService:JSONEncode(t)) end)
+end
+
+local SECTIONS = {
+    { "Hunting", {
+        { "t", "autoHunt", "Auto hunt" },
+        { "t", "chaseSpecials", "Chase special spawns" },
+        { "t", "useAbility", "Use beast ability" },
+        { "n", "pouncePct", "Pounce at catch %", 60, 100, 1, "%d" },
+        { "n", "zoneCap", "Zone cap (0 = best)", 0, 13, 1, "%d" },
+    } },
+    { "Training", {
+        { "t", "autoTrain", "Train at night" },
+        { "t", "trainTillNext", "Train till next zone" },
+        { "n", "trainNearFrac", "Train when this close", 0.3, 1, 0.05, "%.2f" },
+    } },
+    { "Home chores (after a deposit)", {
+        { "t", "autoEssence", "Collect essence" },
+        { "t", "autoGrowTail", "Grow tail" },
+        { "t", "autoEggs", "Eggs" },
+        { "t", "autoClaims", "Claims" },
+        { "t", "autoUpgrades", "Upgrades" },
+        { "t", "autoTailEquip", "Equip best tail" },
+    } },
+    { "Stash / fuse", {
+        { "t", "autoFuse", "Auto fuse" },
+        { "n", "fuseStartAt", "Start fusing at", 100, 198, 5, "%d" },
+        { "n", "fuseStopAt", "Fuse down to", 40, 180, 5, "%d" },
+    } },
+    { "Auto sell (weakest stash pets)", {
+        { "t", "autoSell", "Auto sell" },
+        { "t", "sellDryRun", "Dry run (log only)" },
+        { "n", "sellFrac", "Sell below x top avg", 0.05, 1, 0.05, "%.2f" },
+        { "n", "sellTopN", "Top N pets for avg", 3, 20, 1, "%d" },
+        { "n", "sellMaxRank", "Max rarity (4=Epic)", 1, 10, 1, "%d" },
+        { "n", "sellStartAt", "Start selling at", 100, 198, 5, "%d" },
+        { "n", "sellTargetAt", "Sell down to", 40, 180, 5, "%d" },
+    } },
+    { "Extras", {
+        { "t", "useHubHop", "Hub hop shortcuts" },
+        { "t", "autoRace", "Join short races" },
+        { "t", "antiKickIdle", "Anti-idle (Idled)" },
+        { "t", "antiKickInput", "Anti-idle (click timer)" },
+    } },
+}
+
+local okUI, errUI = pcall(function()
+    local parent
+    pcall(function() if type(gethui) == "function" then parent = gethui() end end)
+    if not parent then pcall(function() parent = game:GetService("CoreGui") end) end
+    if not parent then parent = lp:WaitForChild("PlayerGui") end
+    pcall(function()
+        local old = parent:FindFirstChild("WIP2_UI")
+        if old then old:Destroy() end
+    end)
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "WIP2_UI"
+    gui.ResetOnSpawn = false
+    gui.DisplayOrder = 999
+    gui.IgnoreGuiInset = true
+    gui.Parent = parent
+    cleanups[#cleanups + 1] = function() gui:Destroy() end
+
+    local BG, PANEL, ACC, OFF, TXT, DIM = Color3.fromRGB(24, 26, 34), Color3.fromRGB(34, 37, 48), Color3.fromRGB(80, 200, 120), Color3.fromRGB(70, 74, 90), Color3.fromRGB(235, 238, 245), Color3.fromRGB(150, 156, 175)
+
+    local function corner(o, r) local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, r or 8); c.Parent = o end
+
+    local main = Instance.new("Frame")
+    main.Name = "Main"
+    main.Size = UDim2.fromOffset(290, 460)
+    main.Position = UDim2.new(1, -310, 0, 80)
+    main.BackgroundColor3 = BG
+    main.BorderSizePixel = 0
+    main.Parent = gui
+    corner(main, 12)
+    local stroke = Instance.new("UIStroke"); stroke.Color = Color3.fromRGB(60, 64, 82); stroke.Thickness = 1; stroke.Parent = main
+
+    local title = Instance.new("TextLabel")
+    title.Size = UDim2.new(1, -70, 0, 30)
+    title.Position = UDim2.fromOffset(12, 4)
+    title.BackgroundTransparency = 1
+    title.Font = Enum.Font.GothamBold
+    title.TextSize = 15
+    title.TextXAlignment = Enum.TextXAlignment.Left
+    title.TextColor3 = TXT
+    title.Text = "WIP2  v" .. WIP2_VERSION
+    title.Parent = main
+
+    local function headBtn(txt, x, color)
+        local b = Instance.new("TextButton")
+        b.Size = UDim2.fromOffset(26, 22)
+        b.Position = UDim2.new(1, x, 0, 8)
+        b.BackgroundColor3 = color
+        b.Text = txt
+        b.Font = Enum.Font.GothamBold
+        b.TextSize = 14
+        b.TextColor3 = TXT
+        b.AutoButtonColor = true
+        b.Parent = main
+        corner(b, 6)
+        return b
+    end
+    local minBtn = headBtn("-", -64, PANEL)
+    local stopBtn = headBtn("X", -34, Color3.fromRGB(190, 70, 70))
+
+    local status = Instance.new("TextLabel")
+    status.Size = UDim2.new(1, -24, 0, 34)
+    status.Position = UDim2.fromOffset(12, 34)
+    status.BackgroundColor3 = PANEL
+    status.Font = Enum.Font.Gotham
+    status.TextSize = 12
+    status.TextColor3 = DIM
+    status.TextWrapped = true
+    status.TextXAlignment = Enum.TextXAlignment.Left
+    status.TextYAlignment = Enum.TextYAlignment.Center
+    status.Text = "starting..."
+    status.Parent = main
+    corner(status, 8)
+    local sp = Instance.new("UIPadding"); sp.PaddingLeft = UDim.new(0, 8); sp.Parent = status
+
+    local scroll = Instance.new("ScrollingFrame")
+    scroll.Size = UDim2.new(1, -16, 1, -80)
+    scroll.Position = UDim2.fromOffset(8, 74)
+    scroll.BackgroundTransparency = 1
+    scroll.BorderSizePixel = 0
+    scroll.ScrollBarThickness = 4
+    scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+    scroll.CanvasSize = UDim2.new()
+    scroll.Parent = main
+    local lay = Instance.new("UIListLayout"); lay.Padding = UDim.new(0, 4); lay.SortOrder = Enum.SortOrder.LayoutOrder; lay.Parent = scroll
+
+    local order = 0
+    local function nextOrder() order += 1; return order end
+
+    local function header(text)
+        local l = Instance.new("TextLabel")
+        l.Size = UDim2.new(1, -8, 0, 22)
+        l.BackgroundTransparency = 1
+        l.Font = Enum.Font.GothamBold
+        l.TextSize = 12
+        l.TextColor3 = ACC
+        l.TextXAlignment = Enum.TextXAlignment.Left
+        l.Text = string.upper(text)
+        l.LayoutOrder = nextOrder()
+        l.Parent = scroll
+    end
+
+    local refreshers = {}
+    local function toggleRow(key, label)
+        local row = Instance.new("TextButton")
+        row.Size = UDim2.new(1, -8, 0, 30)
+        row.BackgroundColor3 = PANEL
+        row.AutoButtonColor = false
+        row.Text = ""
+        row.LayoutOrder = nextOrder()
+        row.Parent = scroll
+        corner(row, 8)
+        local l = Instance.new("TextLabel")
+        l.Size = UDim2.new(1, -70, 1, 0)
+        l.Position = UDim2.fromOffset(10, 0)
+        l.BackgroundTransparency = 1
+        l.Font = Enum.Font.Gotham
+        l.TextSize = 13
+        l.TextColor3 = TXT
+        l.TextXAlignment = Enum.TextXAlignment.Left
+        l.Text = label
+        l.Parent = row
+        local pill = Instance.new("TextLabel")
+        pill.Size = UDim2.fromOffset(46, 20)
+        pill.Position = UDim2.new(1, -54, 0.5, -10)
+        pill.Font = Enum.Font.GothamBold
+        pill.TextSize = 11
+        pill.TextColor3 = Color3.new(1, 1, 1)
+        pill.Parent = row
+        corner(pill, 10)
+        local function refresh()
+            local on = CFG[key] == true
+            pill.Text = on and "ON" or "OFF"
+            pill.BackgroundColor3 = on and ACC or OFF
+        end
+        refreshers[#refreshers + 1] = refresh
+        refresh()
+        row.MouseButton1Click:Connect(function()
+            CFG[key] = not (CFG[key] == true)
+            refresh()
+            saveSettings()
+            log("setting " .. key .. " = " .. tostring(CFG[key]))
+        end)
+    end
+
+    local function stepRow(key, label, lo, hi, step, fmt)
+        local row = Instance.new("Frame")
+        row.Size = UDim2.new(1, -8, 0, 30)
+        row.BackgroundColor3 = PANEL
+        row.LayoutOrder = nextOrder()
+        row.Parent = scroll
+        corner(row, 8)
+        local l = Instance.new("TextLabel")
+        l.Size = UDim2.new(1, -120, 1, 0)
+        l.Position = UDim2.fromOffset(10, 0)
+        l.BackgroundTransparency = 1
+        l.Font = Enum.Font.Gotham
+        l.TextSize = 13
+        l.TextColor3 = TXT
+        l.TextXAlignment = Enum.TextXAlignment.Left
+        l.Text = label
+        l.Parent = row
+        local val = Instance.new("TextLabel")
+        val.Size = UDim2.fromOffset(40, 20)
+        val.Position = UDim2.new(1, -78, 0.5, -10)
+        val.BackgroundTransparency = 1
+        val.Font = Enum.Font.GothamBold
+        val.TextSize = 13
+        val.TextColor3 = TXT
+        val.Parent = row
+        local function mk(txt, x)
+            local b = Instance.new("TextButton")
+            b.Size = UDim2.fromOffset(22, 20)
+            b.Position = UDim2.new(1, x, 0.5, -10)
+            b.BackgroundColor3 = OFF
+            b.Text = txt
+            b.Font = Enum.Font.GothamBold
+            b.TextSize = 14
+            b.TextColor3 = TXT
+            b.Parent = row
+            corner(b, 6)
+            return b
+        end
+        local minus, plus = mk("-", -108), mk("+", -32)
+        local function refresh() val.Text = string.format(fmt, CFG[key] or 0) end
+        refreshers[#refreshers + 1] = refresh
+        refresh()
+        local function bump(d)
+            local v = (CFG[key] or lo) + d * step
+            v = math.floor(v / step + 0.5) * step
+            CFG[key] = math.clamp(v, lo, hi)
+            refresh()
+            saveSettings()
+        end
+        minus.MouseButton1Click:Connect(function() bump(-1) end)
+        plus.MouseButton1Click:Connect(function() bump(1) end)
+    end
+
+    for _, sec in ipairs(SECTIONS) do
+        header(sec[1])
+        for _, it in ipairs(sec[2]) do
+            if it[1] == "t" then toggleRow(it[2], it[3]) else stepRow(it[2], it[3], it[4], it[5], it[6], it[7]) end
+        end
+    end
+
+    -- minimise / close
+    local mini = false
+    minBtn.MouseButton1Click:Connect(function()
+        mini = not mini
+        scroll.Visible = not mini
+        status.Visible = not mini
+        main.Size = mini and UDim2.fromOffset(290, 38) or UDim2.fromOffset(290, 460)
+        minBtn.Text = mini and "+" or "-"
+    end)
+    stopBtn.MouseButton1Click:Connect(function()
+        log("stopped from the panel")
+        stopMe()
+    end)
+
+    -- drag by the title bar
+    local dragging, dragStart, startPos
+    title.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            dragging, dragStart, startPos = true, i.Position, main.Position
+        end
+    end)
+    conns[#conns + 1] = UIS.InputChanged:Connect(function(i)
+        if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+            local d = i.Position - dragStart
+            main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+        end
+    end)
+    conns[#conns + 1] = UIS.InputEnded:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then dragging = false end
+    end)
+    conns[#conns + 1] = UIS.InputBegan:Connect(function(i, gp)
+        if not gp and i.KeyCode == Enum.KeyCode.RightShift then main.Visible = not main.Visible end
+    end)
+
+    -- live status line
+    task.spawn(function()
+        local stashTxt, lastStash = "?", 0
+        while alive() do
+            if os.clock() - lastStash > 4 then
+                lastStash = os.clock()
+                local ok, n = pcall(stashCountUI)
+                stashTxt = (ok and n) and tostring(n) or "?"
+            end
+            local ok, txt = pcall(function()
+                local z = bestZone()
+                if (CFG.zoneCap or 0) > 0 then z = math.min(z, CFG.zoneCap) end
+                return string.format("%s  |  zone %d  |  %s  |  stash ~%s/200", tostring(state), z, phase(), stashTxt)
+            end)
+            status.Text = ok and txt or "..."
+            task.wait(0.5)
+        end
+    end)
+end)
+if not okUI then log("ui error: " .. tostring(errUI)) end
+
 --=====================================================================
 -- PUBLIC API
 --=====================================================================
@@ -1719,6 +2371,8 @@ _G.WIP2 = {
     zoneStamina = zoneStamina,
     navTo = navTo,
     autoFuse = autoFuse,
+    sellPlan = planSell,
+    sellNow = sellSession,
     stop = stopMe,
     deposit = deposit,
     escapeHome = escapeHome,
