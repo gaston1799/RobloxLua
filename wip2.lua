@@ -1,7 +1,7 @@
 --=====================================================================
 --  WIP2  |  Grow Tails! automation  |  v0.2.0
 --=====================================================================
-local WIP2_VERSION = "0.15.0"
+local WIP2_VERSION = "0.16.0"
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -62,6 +62,9 @@ local CFG = {
     trainNearFrac = 0.65,       -- only push-train when the next zone is at least this close
     antiKickIdle = true,
     antiKickInput = true,
+    useHubHop = true,          -- HubHop("pen") after a catch, HubHop("pad") back out (hub only)
+    autoRace = true,           -- RaceJoin(true) for the short race event (captures score)
+    useAbility = true,         -- fire the equipped beast ability (kind decides when)
     pounceRange = 58,
     pounceCooldown = 3.3,
     aimHold = 1.5,             -- fallback: pounce after this long if the pct cannot be computed
@@ -835,6 +838,133 @@ local function huntHeld()
     return false
 end
 
+--=====================================================================
+-- HUB HOP / RACE / ABILITY
+--=====================================================================
+local function rootXZ()
+    local r = getChar()
+    if not r then return nil end
+    return r.Position.X, r.Position.Z
+end
+
+local function hubOkForHop()
+    local x, z = rootXZ()
+    if not x then return false end
+    if lp:GetAttribute("TutStep") ~= 0 then return false end
+    if lp:GetAttribute("Training") == true or lp:GetAttribute("HeldUid") ~= nil then return false end
+    local ok, inside = pcall(HubShape.inHub, x, z, 2)
+    return ok and inside == true
+end
+
+local lastHop = 0
+-- kind: "pen" (carrying safely, not at pen) or "pad" (at pen, empty-handed). Returns true if we moved.
+local function hubHop(kind)
+    if not CFG.useHubHop or os.clock() - lastHop < 4 then return false end
+    if not hubOkForHop() then return false end
+    local x, z = rootXZ()
+    local plot = lp:GetAttribute("Plot")
+    local carrying = lp:GetAttribute("Carrying") == true
+    if kind == "pen" then
+        if not carrying or lp:GetAttribute("CarrySafe") ~= true then return false end
+        if typeof(plot) == "number" then
+            local ok, at = pcall(HubShape.atPen, plot, x, z, 0)
+            if ok and at then return false end
+        end
+    else
+        if carrying or typeof(plot) ~= "number" then return false end
+        local ok, near = pcall(HubShape.atPen, plot, x, z, 16)
+        if not (ok and near) then return false end
+    end
+    local hop = Remotes:FindFirstChild("HubHop")
+    if not hop then return false end
+    lastHop = os.clock()
+    hop:FireServer(kind)
+    local t0 = os.clock()
+    while os.clock() - t0 < 3 do
+        task.wait(0.15)
+        local nx, nz = rootXZ()
+        if nx and (nx - x) ^ 2 + (nz - z) ^ 2 > 25 * 25 then
+            log(string.format("hubhop %s ok %.0f,%.0f -> %.0f,%.0f", kind, x, z, nx, nz))
+            return true
+        end
+    end
+    log("hubhop " .. kind .. " no move (server ignored)")
+    return false
+end
+
+-- short race: join once per race; captures made while joined score points
+local lastRaceId = nil
+local function raceTick()
+    if not CFG.autoRace then return end
+    local ph = workspace:GetAttribute("ShortRacePhase")
+    if ph ~= "intro" and ph ~= "run" then return end
+    if lp:GetAttribute("RaceIn") == true then return end
+    local id = workspace:GetAttribute("ShortRaceId")
+    if id == nil or id == lastRaceId then return end
+    local endAt = workspace:GetAttribute("ShortRaceEndAt")
+    local minLeft = 10
+    pcall(function() minLeft = require(Shared.Config.Event).SHORT_RACE.joinMinLeft or 10 end)
+    if ph == "run" and type(endAt) == "number" and endAt - workspace:GetServerTimeNow() < minLeft then return end
+    local rj = Remotes:FindFirstChild("RaceJoin")
+    if not rj then return end
+    lastRaceId = id
+    rj:FireServer(true)
+    task.wait(0.8)
+    log("race join id=" .. tostring(id) .. " phase=" .. tostring(ph) .. " RaceIn=" .. tostring(lp:GetAttribute("RaceIn")))
+end
+task.spawn(function()
+    while alive() do
+        pcall(raceTick)
+        task.wait(1)
+    end
+end)
+
+-- ability: Attribute "Ability" = "Kind|Name|Level", cooldown gate = AbilityReady (server time)
+local lastAbility = 0
+local function abilityState()
+    local a = lp:GetAttribute("Ability")
+    if type(a) ~= "string" then return nil end
+    local kind, name, lvl = string.match(a, "^(%a+)|(.-)|(%d+)$")
+    if not kind then return nil end
+    local rdy = lp:GetAttribute("AbilityReady")
+    local ready = not (type(rdy) == "number" and workspace:GetServerTimeNow() < rdy)
+    return kind, name, tonumber(lvl), ready
+end
+
+-- ctx: "chase" (dx,dz = unit dir to target, far = target is outside the ring), "escape"
+local function useAbility(ctx, dx, dz, far)
+    if not CFG.useAbility then return false end
+    if os.clock() - lastAbility < 1 then return false end
+    if lp:GetAttribute("TutStep") ~= 0 then return false end
+    local kind, name, lvl, ready = abilityState()
+    if not kind or not ready then return false end
+    local fire = Remotes:FindFirstChild("UseAbility")
+    if not fire then return false end
+    local arg
+    if ctx == "chase" then
+        if kind == "Dash" then
+            if not (far and dx) then return false end
+            arg = Vector3.new(dx, 0, dz)
+        elseif kind == "Magnet" or kind == "Lure" or kind == "Sight" then
+            -- no-arg buffs: use them while closing on a target
+        else
+            return false
+        end
+    elseif ctx == "escape" then
+        if kind == "Dash" and dx then
+            arg = Vector3.new(dx, 0, dz)
+        elseif kind ~= "Homeward" and kind ~= "Endless" then
+            return false
+        end
+    else
+        return false
+    end
+    lastAbility = os.clock()
+    if arg then fire:FireServer(arg) else fire:FireServer() end
+    log(string.format("ability %s (%s L%s) used ctx=%s", kind, tostring(name), tostring(lvl), ctx))
+    return true
+end
+
 local function hunt(zone, timeout)
     setSlow(false)
     local t0 = os.clock()
@@ -887,6 +1017,9 @@ local function hunt(zone, timeout)
                     local cdx, cdz, cdist = navDir(root.Position.X, root.Position.Z, tx, tz)
                     local look = math.min(cdist or 30, 30)
                     if look < 14 then look = 14 end
+                    if cdist and bestD > ringR + 20 and bestD < 260 then
+                        pcall(useAbility, "chase", cdx, cdz, true)
+                    end
                     hum:MoveTo(Vector3.new(root.Position.X + cdx * look, root.Position.Y, root.Position.Z + cdz * look))
                     if now >= nextLog then
                         nextLog = now + 2.5
@@ -952,6 +1085,20 @@ local function escapeHome()
     if not root then return false end
     if lp:GetAttribute("Carrying") ~= true then return false end
     local stopFn = function() return lp:GetAttribute("Carrying") ~= true end
+    pcall(function()
+        local kind = abilityState()
+        if kind == "Homeward" or kind == "Endless" then
+            local x0, z0 = rootXZ()
+            if useAbility("escape") and kind == "Homeward" then
+                local t0 = os.clock()
+                while os.clock() - t0 < 5 do
+                    task.wait(0.2)
+                    local x1, z1 = rootXZ()
+                    if z1 and z1 > -152 then break end
+                end
+            end
+        end
+    end)
     navTo(0, -100, CFG.escapeTimeout, 10, stopFn)
     root = getChar()
     if root and root.Position.Z > -152 then return true end
@@ -1024,6 +1171,7 @@ local lastPenBest = 0
 local lastBoost = 0
 local function deposit()
     if lp:GetAttribute("Carrying") ~= true then return true end
+    pcall(hubHop, "pen")
     for attempt = 1, 3 do
         local px, pz = penPoint()
         if not px then log("deposit: no pen point"); return false end
@@ -1296,6 +1444,8 @@ local function gotoZone(zone)
     local root = getChar()
     if not root then return false end
     if root.Position.Z > -140 then
+        pcall(hubHop, "pad")
+        root = getChar() or root
         local ok = navTo(HUB_GATE_X, HUB_GATE_Z, 25, 6, stopFn)
         if not ok then
             log("gotoZone gate failed")
