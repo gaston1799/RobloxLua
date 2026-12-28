@@ -1,7 +1,7 @@
 --=====================================================================
 --  WIP2  |  Grow Tails! automation  |  v0.2.0
 --=====================================================================
-local WIP2_VERSION = "0.9.1"
+local WIP2_VERSION = "0.10.2"
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -65,6 +65,8 @@ local CFG = {
     pounceRange = 58,
     pounceCooldown = 3.3,
     aimHold = 1.5,             -- keep hunt (aim) on this long so the catch rate builds up
+    runAnimId = "rbxassetid://101389893949611", -- Furry Animation Pack - Run Animation
+    runAnimOn = true,          -- override the game's run animation with runAnimId
     escapeTimeout = 45,
     visibleRange = 135,        -- ignore targets beyond this (not rendered)
     snapFresh = 2.5,           -- snapshot freshness window
@@ -500,23 +502,39 @@ end
 
 local function hunt(zone, timeout)
     local t0 = os.clock()
-    local nextTry = 0
+    local nextTry = 0          -- pounce cooldown ends
+    local huntOn = false
+    local huntOnAt = 0
     local nextLog = 0
     local zLo, zHi = zoneRange(zone)
     local midZ = (zLo + zHi) * 0.5
-    local limitZ = zLo + (zHi - zLo) * 0.45
+    local function huntEnable()
+        if huntOn then return end
+        tapF()
+        huntOn = true
+        huntOnAt = os.clock()
+    end
+    local function huntDisable()
+        if not huntOn then return end
+        tapF()
+        huntOn = false
+    end
+    -- hunt ON as soon as we enter the zone: hunt has no cooldown, only the pounce does
+    huntEnable()
+    task.wait(0.12)
     while os.clock() - t0 < (timeout or 60) do
-        if not alive() then return false end
+        if not alive() then huntDisable(); return false end
         if lp:GetAttribute("Carrying") == true then return true end
-        if not isDay() then log("hunt: night fell"); return false end
+        if not isDay() then log("hunt: night fell"); huntDisable(); return false end
         local root, hum = getChar()
         if root and hum and hum.Health > 0 then
             local now = os.clock()
             local best, bestId, bestD = pickTarget(zone)
             if best then
+                local px, pz = beastPos(best, now)
+                local tx, tz = px or best.x, pz or best.z
                 if bestD > CFG.pounceRange then
-                    local px, pz = beastPos(best, now)
-                    local cdx, cdz, cdist = navDir(root.Position.X, root.Position.Z, px or best.x, pz or best.z)
+                    local cdx, cdz, cdist = navDir(root.Position.X, root.Position.Z, tx, tz)
                     local look = math.min(cdist or 30, 30)
                     if look < 14 then look = 14 end
                     hum:MoveTo(Vector3.new(root.Position.X + cdx * look, root.Position.Y, root.Position.Z + cdz * look))
@@ -525,40 +543,25 @@ local function hunt(zone, timeout)
                         log(string.format("hunt chase id=%s d=%.0f pos=%.0f,%.0f", tostring(bestId), bestD, root.Position.X, root.Position.Z))
                     end
                     task.wait(0.1)
-                elseif now >= nextTry then
-                    local px3, pz3 = beastPos(best, now)
-                    hum:MoveTo(Vector3.new(px3 or best.x, root.Position.Y, pz3 or best.z))
-                    task.wait(0.15)
-                    tapF()                         -- hunt on (aim ring)
-                    local aimT0 = os.clock()
-                    local lost = false
-                    while os.clock() - aimT0 < CFG.aimHold do
-                        local bb = tracked[bestId]
-                        local r2 = getChar()
-                        if bb and bb.x and r2 then
-                            local bx2, bz2 = beastPos(bb, os.clock())
-                            local ddx, ddz = (bx2 or bb.x) - r2.Position.X, (bz2 or bb.z) - r2.Position.Z
-                            if ddx * ddx + ddz * ddz > (CFG.pounceRange * 1.35) ^ 2 then
-                                lost = true
-                                break
-                            end
-                            hum:MoveTo(Vector3.new(bx2 or bb.x, r2.Position.Y, bz2 or bb.z))
-                        else
-                            lost = true
-                            break
-                        end
-                        task.wait(0.08)
-                    end
-                    tapF()                         -- pounce
-                    log(string.format("hunt pounce id=%s d=%.1f sp=%s aim=%.2f%s pos=%.0f,%.0f", tostring(bestId), bestD, tostring(best.sp), os.clock() - aimT0, lost and " LOST" or "", root.Position.X, root.Position.Z))
-                    nextTry = os.clock() + CFG.pounceCooldown
-                    task.wait(1.0)
                 else
-                    local px2, pz2 = beastPos(best, now)
-                    hum:MoveTo(Vector3.new(px2 or best.x, root.Position.Y, pz2 or best.z))
-                    task.wait(0.1)
+                    -- inside the ring: keep facing the target (hunt stays on -> catch rate builds)
+                    hum:MoveTo(Vector3.new(tx, root.Position.Y, tz))
+                    if not huntOn and now >= nextTry then
+                        huntEnable()
+                    elseif huntOn and now >= nextTry and (now - huntOnAt) >= CFG.aimHold then
+                        tapF()             -- pounce (hunt toggles off)
+                        huntOn = false
+                        log(string.format("hunt pounce id=%s d=%.1f sp=%s pos=%.0f,%.0f", tostring(bestId), bestD, tostring(best.sp), root.Position.X, root.Position.Z))
+                        nextTry = now + CFG.pounceCooldown
+                        task.wait(1.0)
+                        if alive() and lp:GetAttribute("Carrying") ~= true and isDay() then
+                            huntEnable()
+                        end
+                    end
+                    task.wait(0.08)
                 end
             else
+                if not huntOn and now >= nextTry then huntEnable() end
                 local targetZ = midZ
                 if root.Position.Z > targetZ then
                     hum:MoveTo(Vector3.new(0, root.Position.Y, targetZ))
@@ -576,6 +579,7 @@ local function hunt(zone, timeout)
         end
         task.wait(0.05)
     end
+    huntDisable()
     return lp:GetAttribute("Carrying") == true
 end
 
@@ -874,8 +878,10 @@ end
 
 task.spawn(function()
     log("wip2 v" .. WIP2_VERSION .. " started. uid=" .. tostring(lp.UserId) .. " place=" .. tostring(game.PlaceId))
-    doClaims(true)
-    doUpgrades(true)
+    task.spawn(function()
+        doClaims(true)
+        doUpgrades(true)
+    end)
     while alive() do
         local ok, err = pcall(function()
             local ph = phase()
@@ -974,6 +980,73 @@ task.spawn(function()
 end)
 
 --=====================================================================
+-- RUN ANIMATION OVERRIDE (Furry Animation Pack run, replicated to others)
+--=====================================================================
+local runTrack, runChar, lastRunWarn = nil, nil, 0
+
+local function ensureRunTrack()
+    if not CFG.runAnimOn then return nil end
+    local c = lp.Character
+    local hum = c and c:FindFirstChildOfClass("Humanoid")
+    if not hum then return nil end
+    if runTrack and runChar == c then return runTrack end
+    local animator = hum:FindFirstChildOfClass("Animator")
+    if not animator then
+        animator = Instance.new("Animator")
+        animator.Parent = hum
+    end
+    local a = Instance.new("Animation")
+    a.AnimationId = CFG.runAnimId
+    local ok, track = pcall(function() return animator:LoadAnimation(a) end)
+    if ok and track then
+        if (track.Length or 0) <= 0 then
+            -- asset is not usable by this account (e.g. animation bundle not owned)
+            if os.clock() - lastRunWarn > 30 then
+                lastRunWarn = os.clock()
+                log("run animation not loadable (" .. CFG.runAnimId .. ") - own the bundle / use another id")
+            end
+            return nil
+        end
+        track.Looped = true
+        track.Priority = Enum.AnimationPriority.Action
+        track.Name = "WIP2Run"
+        runTrack = track
+        runChar = c
+        log("run animation loaded " .. CFG.runAnimId .. " len=" .. string.format("%.2f", track.Length))
+        return track
+    end
+    if os.clock() - lastRunWarn > 30 then
+        lastRunWarn = os.clock()
+        log("run animation load failed: " .. tostring(track))
+    end
+    return nil
+end
+
+task.spawn(function()
+    while alive() do
+        pcall(function()
+            local c = lp.Character
+            local hum = c and c:FindFirstChildOfClass("Humanoid")
+            local root = c and c:FindFirstChild("HumanoidRootPart")
+            if hum and root and hum.Health > 0 then
+                local track = ensureRunTrack()
+                if track then
+                    local vel = Vector3.new(root.AssemblyLinearVelocity.X, 0, root.AssemblyLinearVelocity.Z).Magnitude
+                    local running = vel > 14 and hum.FloorMaterial ~= Enum.Material.Air and hum.MoveDirection.Magnitude > 0.05
+                    if running then
+                        if not track.IsPlaying then track:Play(0.08) end
+                        track:AdjustSpeed(math.clamp(vel / 10, 0.6, 4))
+                    elseif track.IsPlaying then
+                        track:Stop(0.1)
+                    end
+                end
+            end
+        end)
+        task.wait(0.06)
+    end
+end)
+
+--=====================================================================
 -- ANTI-KICK
 --=====================================================================
 if CFG.antiKickIdle then
@@ -1029,5 +1102,6 @@ _G.WIP2 = {
     bestTail = checkBestTail,
     ownTails = ownTails,
     grow = autoGrow,
+    runTrack = function() return runTrack end,
 }
 log("API ready (_G.WIP2)")
