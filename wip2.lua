@@ -1,0 +1,771 @@
+--=====================================================================
+--  WIP2  |  Grow Tails! automation  |  v0.2.0
+--=====================================================================
+local WIP2_VERSION = "0.5.5"
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local VIM = game:GetService("VirtualInputManager")
+local VU = game:GetService("VirtualUser")
+local lp = Players.LocalPlayer
+local Remotes = ReplicatedStorage:WaitForChild("Remotes")
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+
+-- instance registry (shared across executions via _G): a new instance stops old ones
+local REG = _G.WIP2_INSTANCES
+if type(REG) ~= "table" then
+    REG = {}
+    _G.WIP2_INSTANCES = REG
+end
+for _, inst in ipairs(REG) do
+    pcall(function() inst.stop() end)
+end
+table.clear(REG)
+if _G.WIP2 and type(_G.WIP2) == "table" and type(_G.WIP2.stop) == "function" then
+    pcall(function() _G.WIP2.stop() end)
+end
+local TOKEN = { dead = false }
+local conns = {}
+local function stopMe()
+    TOKEN.dead = true
+    for _, c in ipairs(conns) do
+        pcall(function() c:Disconnect() end)
+    end
+    table.clear(conns)
+end
+REG[#REG + 1] = { stop = stopMe }
+local function alive()
+    return not TOKEN.dead
+end
+local function onClient(name, fn)
+    local r = Remotes:WaitForChild(name)
+    local c = r.OnClientEvent:Connect(fn)
+    conns[#conns + 1] = c
+    return c
+end
+local Map = require(Shared.Config.Map)
+local HubShape = require(Shared.Config.HubShape)
+local World = require(Shared.Config.World)
+local CaptureFor = require(Shared.Config.CaptureFor)
+local SnapCodec = require(Shared.Logic.SnapCodec)
+
+--=====================================================================
+-- CONFIG
+--=====================================================================
+local CFG = {
+    logFile = "wip2.log",
+    autoHunt = true,
+    autoTrain = true,
+    antiKickIdle = true,
+    antiKickInput = true,
+    pounceRange = 58,
+    pounceCooldown = 3.3,
+    escapeTimeout = 45,
+    visibleRange = 135,        -- ignore targets beyond this (not rendered)
+    snapFresh = 2.5,           -- snapshot freshness window
+    probeLen = 10,             -- raycast probe length for steering
+}
+
+--=====================================================================
+-- LOGGING
+--=====================================================================
+local logLines = 0
+local function log(...)
+    local n = select("#", ...)
+    local parts = {}
+    for i = 1, n do parts[i] = tostring(select(i, ...)) end
+    local s = table.concat(parts, " ")
+    print("[WIP2] " .. s)
+    if CFG.logFile and type(appendfile) == "function" then
+        logLines += 1
+        if logLines < 9000 then
+            pcall(appendfile, CFG.logFile, string.format("%.1f ", os.clock()) .. s .. "\n")
+        end
+    end
+end
+if CFG.logFile and type(writefile) == "function" then
+    pcall(writefile, CFG.logFile, "")
+end
+
+--=====================================================================
+-- CHARACTER HELPERS
+--=====================================================================
+local function getChar()
+    local c = lp.Character
+    if not c then return nil, nil end
+    return c:FindFirstChild("HumanoidRootPart"), c:FindFirstChildOfClass("Humanoid")
+end
+
+local function attr(name, default)
+    local v = lp:GetAttribute(name)
+    if v == nil then return default end
+    return v
+end
+
+local function phase()
+    return workspace:GetAttribute("NightPhase") or "day"
+end
+
+local function isDay()
+    return phase() == "day"
+end
+
+--=====================================================================
+-- BEAST TRACKER
+--=====================================================================
+local tracked = {}
+
+local function ensureBeast(id)
+    local b = tracked[id]
+    if not b then
+        b = {}
+        tracked[id] = b
+    end
+    return b
+end
+
+onClient("BeastSnap", function(payload)
+    local ok, ids, xs, zs, hs, ss = pcall(SnapCodec.decode, payload)
+    if not ok or type(ids) ~= "table" then return end
+    local now = os.clock()
+    for i, id in ipairs(ids) do
+        local b = ensureBeast(id)
+        b.x = xs[i]
+        b.z = zs[i]
+        b.h = hs[i]
+        b.cs = ss[i]
+        b.t = now
+    end
+end)
+
+onClient("BeastEvent", function(kind, p)
+    if type(p) ~= "table" or type(p.id) ~= "number" then return end
+    local id = p.id
+    if kind == "spawn" then
+        local b = ensureBeast(id)
+        b.sp = p.s
+        b.b = p.b
+        b.w = p.w
+        b.m = p.m
+        b.a = p.a
+        if type(p.x) == "number" then b.x = p.x; b.z = p.z end
+    elseif kind == "despawn" or kind == "caught" then
+        tracked[id] = nil
+    elseif kind == "capture" then
+        local b = tracked[id]
+        if b then b.capBy = tonumber(p.by); b.capAt = os.clock() end
+        if tonumber(p.by) == lp.UserId then
+            log("capture me", id, "ok=" .. tostring(p.ok), "pct=" .. tostring(p.pct))
+        end
+    elseif kind == "escape" then
+        local b = tracked[id]
+        if b and tonumber(p.by) == lp.UserId then b.escAt = os.clock() end
+    end
+end)
+
+--=====================================================================
+-- GUARDIANS (zone bosses) + EVENT LOGGING
+--=====================================================================
+local function guardianThreats()
+    local out = {}
+    local gf = workspace:FindFirstChild("Guardians")
+    if gf then
+        for _, ch in ipairs(gf:GetChildren()) do
+            for _, d in ipairs(ch:GetDescendants()) do
+                if d:IsA("BasePart") and d:GetAttribute("Mode") ~= nil then
+                    local mode = d:GetAttribute("Mode")
+                    if mode and mode ~= "sleep" then
+                        local pp = d.Position
+                        out[#out + 1] = {
+                            x = pp.X, z = pp.Z, mode = mode,
+                            target = d:GetAttribute("Target"),
+                            zone = d:GetAttribute("Zone"),
+                            name = ch.Name,
+                        }
+                    end
+                    break
+                end
+            end
+        end
+    end
+    return out
+end
+
+onClient("FxEvent", function(kind, p)
+    if kind == "EssenceCollect" or kind == "Reveal" or kind == "EventBoardEnd" or kind == "PadLaunch" then return end
+    if kind == "GuardianCaught" then
+        log("FX GuardianCaught!")
+    elseif kind == "HomeWindup" or kind == "Caught" then
+        log("FX " .. tostring(kind))
+    end
+end)
+
+conns[#conns + 1] = lp:GetAttributeChangedSignal("Carrying"):Connect(function()
+    local r = getChar()
+    log("Carrying=" .. tostring(lp:GetAttribute("Carrying")) .. (r and string.format(" at %.0f,%.0f", r.Position.X, r.Position.Z) or ""))
+end)
+
+--=====================================================================
+-- ZONES
+--=====================================================================
+local biomeStart = World.biomeStart
+local ZONE_MAX = 13
+
+local function zoneRange(i)
+    local startD = biomeStart[i] or 0
+    local endD = biomeStart[i + 1] or ((biomeStart[ZONE_MAX] or 10100) + 900)
+    return -(endD), -(startD)
+end
+
+local function zoneSpeed(i)
+    local ok, v = pcall(CaptureFor.zoneSpeed, i)
+    if ok and type(v) == "number" then return v end
+    return nil
+end
+
+local function zoneStamina(i)
+    local ok, v = pcall(CaptureFor.zoneStamina, i)
+    if ok and type(v) == "number" then return v end
+    return nil
+end
+
+local function bestZone()
+    local ss = attr("SpeedStat", 15)
+    local stam = attr("StaminaMax", 200)
+    local best = 1
+    for i = 1, ZONE_MAX do
+        local spd = zoneSpeed(i)
+        local sta = zoneStamina(i)
+        if spd and sta and ss >= spd and stam >= sta then
+            best = i
+        end
+    end
+    return best
+end
+
+--=====================================================================
+-- RAYCAST NAVIGATION (wall-follow steering)
+--=====================================================================
+local threatZone = nil   -- zone whose boss is awake because of our catch
+local rayParams
+local EXCLUDE_NAMES = {
+    "ClientBeasts", "ClientFx", "ClientTails", "ClientPaws", "ClientShrines",
+    "ClientGuardians", "ClientForms", "GT_ZoneLife", "GT_AuraGlow", "OfflinePiles",
+    "GT_TrackCue", "TradePrompt", "AmbienceBox", "WeatherBox", "ClientGuardians",
+}
+local function refreshRayParams()
+    if not rayParams then
+        rayParams = RaycastParams.new()
+        rayParams.FilterType = Enum.RaycastFilterType.Exclude
+        rayParams.IgnoreWater = true
+    end
+    local excl = {}
+    local c = lp.Character
+    if c then table.insert(excl, c) end
+    for _, name in ipairs(EXCLUDE_NAMES) do
+        local f = workspace:FindFirstChild(name)
+        if f then table.insert(excl, f) end
+    end
+    rayParams.FilterDescendantsInstances = excl
+    return rayParams
+end
+
+local function rayFree(origin, dx, dz, length)
+    local hit = workspace:Raycast(origin, Vector3.new(dx, 0, dz) * length, refreshRayParams())
+    if hit then return hit.Distance end
+    return length
+end
+
+local function findFreeAngle(origin, dirX, dirZ, probe, preferSign)
+    local angles = { 20, 40, 60, 80, 100, 120, 140, 160 }
+    for _, a in ipairs(angles) do
+        local signs
+        if preferSign then signs = { preferSign, -preferSign } else signs = { 1, -1 } end
+        for _, sign in ipairs(signs) do
+            local ang = math.rad(a * sign)
+            local cs, sn = math.cos(ang), math.sin(ang)
+            local vx = dirX * cs - dirZ * sn
+            local vz = dirX * sn + dirZ * cs
+            if rayFree(origin, vx, vz, probe) >= probe - 0.1 then
+                return vx, vz, sign
+            end
+        end
+    end
+    return nil
+end
+
+local function navDir(rx, rz, tx, tz)
+    local dx, dz = tx - rx, tz - rz
+    local dist = math.sqrt(dx * dx + dz * dz)
+    if dist < 1e-3 then return 0, 0, 0 end
+    local dirX, dirZ = dx / dist, dz / dist
+    -- steer away from our zone's awakened boss (only the zone we got the animal from)
+    local tz = threatZone
+    for _, g in ipairs(guardianThreats()) do
+        local relevant = (g.target == lp.UserId) or (tz ~= nil and g.zone == tz)
+        if relevant then
+            local gx, gz = g.x - rx, g.z - rz
+            local gd = math.sqrt(gx * gx + gz * gz)
+            local rad = (g.target == lp.UserId) and 100 or 75
+            if gd < rad and gd > 0.1 then
+                local w = (rad - gd) / rad
+                dirX -= (gx / gd) * w * 3.2
+                dirZ -= (gz / gd) * w * 3.2
+            end
+        end
+    end
+    local l = math.sqrt(dirX * dirX + dirZ * dirZ)
+    if l > 1e-3 then dirX, dirZ = dirX / l, dirZ / l end
+    return dirX, dirZ, dist
+end
+
+local function navTo(tx, tz, timeout, tol, stopFn)
+    tol = tol or 4
+    local t0 = os.clock()
+    local holdSign = nil
+    local lastLog = 0
+    while os.clock() - t0 < (timeout or 20) do
+        if not alive() then return false end
+        if stopFn and stopFn() then return false end
+        local root, hum = getChar()
+        if root and hum and hum.Health > 0 then
+            local rx, rz = root.Position.X, root.Position.Z
+            local dirX, dirZ, dist = navDir(rx, rz, tx, tz)
+            if dist <= tol then return true end
+            local origin = Vector3.new(rx, root.Position.Y + 1.5, rz)
+            local probe = math.min(dist + 1, CFG.probeLen)
+            local chosenX, chosenZ = dirX, dirZ
+            if rayFree(origin, dirX, dirZ, probe) < probe - 0.1 then
+                local vx, vz, sign = findFreeAngle(origin, dirX, dirZ, probe, holdSign)
+                if vx then
+                    chosenX, chosenZ, holdSign = vx, vz, sign
+                else
+                    holdSign = nil
+                end
+            else
+                holdSign = nil
+            end
+            hum:MoveTo(Vector3.new(rx + chosenX * 12, root.Position.Y, rz + chosenZ * 12))
+            if os.clock() - lastLog > 3 then
+                lastLog = os.clock()
+                log(string.format("nav tgt=%.0f,%.0f pos=%.0f,%.0f d=%.0f", tx, tz, rx, rz, dist))
+            end
+        end
+        task.wait(0.08)
+    end
+    return false
+end
+
+local function tapF()
+    VIM:SendKeyEvent(true, Enum.KeyCode.F, false, game)
+    task.wait(0.05)
+    VIM:SendKeyEvent(false, Enum.KeyCode.F, false, game)
+end
+
+--=====================================================================
+-- TRAIN (track ring)
+--=====================================================================
+local function startTrain()
+    if lp:GetAttribute("Training") == true then return true end
+    local root = getChar()
+    if not root then return false end
+    local tx, tz = HubShape.trackNearest(root.Position.X, root.Position.Z)
+    if tx then
+        navTo(tx, tz, 15, 4)
+    end
+    Remotes:FindFirstChild("TrackRide"):FireServer(true)
+    local t0 = os.clock()
+    while os.clock() - t0 < 5 do
+        task.wait(0.25)
+        if lp:GetAttribute("Training") == true then return true end
+    end
+    return lp:GetAttribute("Training") == true
+end
+
+local function stopTrain()
+    if lp:GetAttribute("Training") ~= true then return end
+    local rem = Remotes:FindFirstChild("TrackRide")
+    if rem then rem:FireServer(false) end
+    local t0 = os.clock()
+    while os.clock() - t0 < 3 and lp:GetAttribute("Training") == true do
+        task.wait(0.1)
+    end
+    task.wait(0.3)
+end
+
+--=====================================================================
+-- HUNT
+--=====================================================================
+local function pickTarget(zone)
+    local zLo, zHi = zoneRange(zone)
+    local root = getChar()
+    if not root then return nil end
+    local myX, myZ = root.Position.X, root.Position.Z
+    local now = os.clock()
+    local vis = CFG.visibleRange
+    local best, bestId, bestD
+    for id, b in pairs(tracked) do
+        if b.x and (now - (b.t or 0) < CFG.snapFresh) then
+            local dx, dz = b.x - myX, b.z - myZ
+            local d2 = dx * dx + dz * dz
+            if d2 <= vis * vis
+                and b.z <= zHi and b.z >= (zLo - 20)
+                and not (b.capBy and b.capBy ~= lp.UserId and (now - (b.capAt or 0)) < 1.6)
+                and not (b.escAt and (now - b.escAt) < 2.0)
+            then
+                if not bestD or d2 < bestD then
+                    bestD = d2
+                    best = b
+                    bestId = id
+                end
+            end
+        end
+    end
+    if best then return best, bestId, math.sqrt(bestD) end
+    return nil
+end
+
+local function hunt(zone, timeout)
+    local t0 = os.clock()
+    local nextTry = 0
+    local nextLog = 0
+    local zLo, zHi = zoneRange(zone)
+    local midZ = (zLo + zHi) * 0.5
+    local limitZ = zLo + (zHi - zLo) * 0.45
+    while os.clock() - t0 < (timeout or 60) do
+        if not alive() then return false end
+        if lp:GetAttribute("Carrying") == true then return true end
+        if not isDay() then log("hunt: night fell"); return false end
+        local root, hum = getChar()
+        if root and hum and hum.Health > 0 then
+            local now = os.clock()
+            local best, bestId, bestD = pickTarget(zone)
+            if best then
+                if bestD > CFG.pounceRange then
+                    local cdx, cdz = navDir(root.Position.X, root.Position.Z, best.x, best.z)
+                    hum:MoveTo(Vector3.new(root.Position.X + cdx * 12, root.Position.Y, root.Position.Z + cdz * 12))
+                    if now >= nextLog then
+                        nextLog = now + 2.5
+                        log(string.format("hunt chase id=%s d=%.0f pos=%.0f,%.0f", tostring(bestId), bestD, root.Position.X, root.Position.Z))
+                    end
+                    task.wait(0.1)
+                elseif now >= nextTry then
+                    hum:MoveTo(Vector3.new(best.x, root.Position.Y, best.z))
+                    task.wait(0.15)
+                    tapF()
+                    task.wait(0.5)
+                    tapF()
+                    log(string.format("hunt pounce id=%s d=%.1f sp=%s pos=%.0f,%.0f", tostring(bestId), bestD, tostring(best.sp), root.Position.X, root.Position.Z))
+                    nextTry = now + CFG.pounceCooldown
+                    task.wait(1.0)
+                else
+                    hum:MoveTo(Vector3.new(best.x, root.Position.Y, best.z))
+                    task.wait(0.1)
+                end
+            else
+                local targetZ = midZ
+                if root.Position.Z > targetZ then
+                    hum:MoveTo(Vector3.new(0, root.Position.Y, targetZ))
+                else
+                    hum:MoveTo(Vector3.new(0, root.Position.Y, zHi - 40))
+                end
+                if now >= nextLog then
+                    nextLog = now + 2.5
+                    local n = 0
+                    for _ in pairs(tracked) do n += 1 end
+                    log(string.format("hunt roam zone=%d pos=%.0f,%.0f tracked=%d", zone, root.Position.X, root.Position.Z, n))
+                end
+                task.wait(0.15)
+            end
+        end
+        task.wait(0.05)
+    end
+    return lp:GetAttribute("Carrying") == true
+end
+
+--=====================================================================
+-- ESCAPE + DEPOSIT
+--=====================================================================
+local function escapeHome()
+    local root = getChar()
+    if not root then return false end
+    if lp:GetAttribute("Carrying") ~= true then return false end
+    local stopFn = function() return lp:GetAttribute("Carrying") ~= true end
+    navTo(0, -100, CFG.escapeTimeout, 10, stopFn)
+    root = getChar()
+    if root and root.Position.Z > -152 then return true end
+    log("escape failed pos=" .. (root and string.format("%.0f,%.0f", root.Position.X, root.Position.Z) or "?"))
+    return false
+end
+
+local function penPoint()
+    local plot = lp:GetAttribute("Plot")
+    if typeof(plot) ~= "number" then return nil end
+    local cx, cz = HubShape.plotCentre(plot)
+    local slots
+    local map = workspace:FindFirstChild("Map")
+    local plots = map and map:FindFirstChild("Plots")
+    local pm = plots and plots:FindFirstChild("Plot" .. tostring(plot))
+    if pm then slots = pm:GetAttribute("PenSlots") end
+    local root = getChar()
+    local rx, rz = 0, 0
+    if root then rx, rz = root.Position.X, root.Position.Z end
+    local bestX, bestZ, bestD = nil, nil, 1e18
+    for ix = -80, 80, 2 do
+        for iz = -80, 80, 2 do
+            local x, z = cx + ix, cz + iz
+            local ok, inside = pcall(HubShape.atPen, plot, x, z, 0, slots)
+            if ok and inside then
+                local dx, dz = x - rx, z - rz
+                local d = dx * dx + dz * dz
+                if d < bestD then bestD, bestX, bestZ = d, x, z end
+            end
+        end
+    end
+    return bestX, bestZ
+end
+
+local lastPenBest = 0
+local function deposit()
+    if lp:GetAttribute("Carrying") ~= true then return true end
+    local px, pz = penPoint()
+    if not px then log("deposit: no pen point"); return false end
+    navTo(px, pz, 25, 4)
+    task.wait(0.25)
+    Remotes:FindFirstChild("Deposit"):FireServer()
+    local t0 = os.clock()
+    while os.clock() - t0 < 1.5 do
+        task.wait(0.1)
+        if lp:GetAttribute("Carrying") ~= true then
+            if os.clock() - lastPenBest > 5 then
+                lastPenBest = os.clock()
+                local pb = Remotes:FindFirstChild("PenEquipBest")
+                if pb then pb:FireServer() end
+            end
+            log("deposit ok income=" .. string.format("%.1f", attr("Income", 0)))
+            return true
+        end
+    end
+    log("deposit: still carrying")
+    return false
+end
+
+--=====================================================================
+-- CLAIMS (daily / offline / free beast / index)
+--=====================================================================
+local lastClaims = 0
+local function doClaims(force)
+    if not force and os.clock() - lastClaims < 300 then return end
+    lastClaims = os.clock()
+    local function fire(name, ...)
+        local r = Remotes:FindFirstChild(name)
+        if r then
+            local args = table.pack(...)
+            pcall(function() r:FireServer(table.unpack(args, 1, args.n)) end)
+        end
+    end
+    fire("ClaimDaily")
+    fire("ClaimOffline")
+    fire("ClaimFreeBeast")
+    fire("IndexClaim", 0, "All")
+    log("claims fired")
+end
+
+--=====================================================================
+-- EGGS
+--=====================================================================
+local function eggBag()
+    local out = {}
+    local s = lp:GetAttribute("EggBag")
+    if type(s) ~= "string" then return out end
+    for k, a, h, sl in string.gmatch(s, "(%d+):(%a):(%d+):?(%d*)") do
+        out[#out + 1] = { k = tonumber(k), alpha = a == "A", h = tonumber(h) or 0, s = tonumber(sl) or 1 }
+    end
+    return out
+end
+
+local function nestParts()
+    local plot = lp:GetAttribute("Plot")
+    local map = workspace:FindFirstChild("Map")
+    local plots = map and map:FindFirstChild("Plots")
+    if not plots or typeof(plot) ~= "number" then return nil, nil end
+    local pm = plots:FindFirstChild("Plot" .. tostring(plot))
+    local nest = pm and pm:FindFirstChild("EggNest")
+    local base = nest and nest:FindFirstChild("Base")
+    return nest, base
+end
+
+local function handleEggs()
+    if lp:GetAttribute("Carrying") == true then return end
+    local eggs = eggBag()
+    if #eggs == 0 then return end
+    local nest, base = nestParts()
+    if not base then return end
+    local now = workspace:GetServerTimeNow()
+    local remote = Remotes:FindFirstChild("EggNest")
+    if not remote then return end
+    -- hatch a ready egg
+    for _, e in ipairs(eggs) do
+        if e.h > 0 and e.h <= now then
+            navTo(base.Position.X, base.Position.Z, 20, 6)
+            task.wait(0.2)
+            remote:FireServer("hatch", nest:GetAttribute("Slot") or 1)
+            log("egg hatch k=" .. tostring(e.k))
+            task.wait(1.2)
+            return
+        end
+    end
+    -- put a bagged egg on the nest
+    for _, e in ipairs(eggs) do
+        if e.h == 0 then
+            remote:FireServer("hold", e.k)
+            task.wait(0.5)
+            if lp:GetAttribute("HoldEgg") == e.k then
+                navTo(base.Position.X, base.Position.Z, 20, 6)
+                task.wait(0.2)
+                remote:FireServer("place", nest:GetAttribute("Slot") or 1)
+                log("egg place k=" .. tostring(e.k))
+                task.wait(0.7)
+            end
+            return
+        end
+    end
+end
+
+--=====================================================================
+-- MAIN LOOP
+--=====================================================================
+local state = "boot"
+local HUB_GATE_X, HUB_GATE_Z = 0, -135
+
+local function gotoZone(zone)
+    local zLo, zHi = zoneRange(zone)
+    local targetZ = zHi + (zLo - zHi) * 0.3
+    local stopFn = function() return lp:GetAttribute("Carrying") == true or not isDay() end
+    local root = getChar()
+    if not root then return false end
+    if root.Position.Z > -140 then
+        local ok = navTo(HUB_GATE_X, HUB_GATE_Z, 25, 6, stopFn)
+        if not ok then
+            log("gotoZone gate failed")
+            return false
+        end
+    end
+    local ok = navTo(0, targetZ, 50, 22, stopFn)
+    if not ok then return false end
+    local r2 = getChar()
+    if r2 and r2.Position.Z < -(biomeStart[zone] or 100) + 20 then
+        log(string.format("gotoZone%d arrived %.0f,%.0f", zone, r2.Position.X, r2.Position.Z))
+        return true
+    end
+    return false
+end
+
+task.spawn(function()
+    log("wip2 v" .. WIP2_VERSION .. " started. uid=" .. tostring(lp.UserId) .. " place=" .. tostring(game.PlaceId))
+    doClaims(true)
+    while alive() do
+        local ok, err = pcall(function()
+            local ph = phase()
+            if ph ~= "day" then
+                state = "night-train"
+                handleEggs()
+                if CFG.autoTrain and lp:GetAttribute("Training") ~= true then
+                    startTrain()
+                end
+                task.wait(0.5)
+                return
+            end
+            if lp:GetAttribute("Training") == true then
+                stopTrain()
+            end
+            if lp:GetAttribute("Carrying") == true then
+                state = "escape"
+                if escapeHome() then deposit() end
+                task.wait(0.2)
+                return
+            end
+            if not CFG.autoHunt then task.wait(0.5); return end
+            local zone = bestZone()
+            if state ~= ("goto-zone" .. zone) then
+                state = "goto-zone" .. zone
+                log(string.format("best zone=%d ss=%.1f stamMax=%.0f", zone, attr("SpeedStat", 0), attr("StaminaMax", 0)))
+            end
+            if gotoZone(zone) then
+                state = "hunt-zone" .. zone
+                local caught = hunt(zone, 60)
+                if caught then
+                    state = "escape"
+                    threatZone = zone
+                    log("caught! escaping (threat zone " .. tostring(zone) .. ")")
+                    if escapeHome() then
+                        threatZone = nil
+                        deposit()
+                        handleEggs()
+                        doClaims()
+                    end
+                end
+            end
+            task.wait(0.2)
+        end)
+        if not ok then
+            log("loop error: " .. tostring(err))
+            task.wait(1)
+        end
+    end
+end)
+
+--=====================================================================
+-- ANTI-KICK
+--=====================================================================
+if CFG.antiKickIdle then
+    pcall(function()
+        lp.Idled:Connect(function()
+            if not CFG.antiKickIdle then return end
+            local cam = workspace.CurrentCamera
+            if cam then
+                VU:Button2Down(Vector2.new(0, 0), cam.CFrame)
+                task.wait(0.6)
+                VU:Button2Up(Vector2.new(0, 0), cam.CFrame)
+            end
+        end)
+    end)
+end
+
+if CFG.antiKickInput then
+    task.spawn(function()
+        while alive() do
+            task.wait(45)
+            if CFG.antiKickInput then
+                pcall(function()
+                    local cam = workspace.CurrentCamera
+                    if cam then
+                        VU:Button1Down(Vector2.new(1, 1), cam.CFrame)
+                        task.wait(0.05)
+                        VU:Button1Up(Vector2.new(1, 1), cam.CFrame)
+                    end
+                end)
+            end
+        end
+    end)
+end
+
+--=====================================================================
+-- PUBLIC API
+--=====================================================================
+_G.WIP2 = {
+    version = WIP2_VERSION,
+    cfg = CFG,
+    log = log,
+    state = function() return state end,
+    bestZone = bestZone,
+    zoneSpeed = zoneSpeed,
+    zoneStamina = zoneStamina,
+    navTo = navTo,
+    stop = stopMe,
+    deposit = deposit,
+    escapeHome = escapeHome,
+    hunt = hunt,
+    eggs = handleEggs,
+}
+log("API ready (_G.WIP2)")
