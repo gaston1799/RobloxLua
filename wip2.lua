@@ -1,7 +1,7 @@
 --=====================================================================
 --  WIP2  |  Grow Tails! automation  |  v0.2.0
 --=====================================================================
-local WIP2_VERSION = "0.8.1"
+local WIP2_VERSION = "0.8.4"
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -58,14 +58,17 @@ local CFG = {
     autoHunt = true,
     autoTrain = true,
     trainTillNext = true,       -- stay on the track until the next zone's requirements are met
+    trainNearFrac = 0.65,       -- only push-train when the next zone is at least this close
     antiKickIdle = true,
     antiKickInput = true,
     pounceRange = 58,
     pounceCooldown = 3.3,
+    aimHold = 1.5,             -- keep hunt (aim) on this long so the catch rate builds up
     escapeTimeout = 45,
     visibleRange = 135,        -- ignore targets beyond this (not rendered)
     snapFresh = 2.5,           -- snapshot freshness window
     probeLen = 10,             -- raycast probe length for steering
+    deepCutFrac = 0.30,        -- ignore targets in the deepest 30% of a zone (boss post)
 }
 
 --=====================================================================
@@ -440,6 +443,8 @@ end
 --=====================================================================
 local function pickTarget(zone)
     local zLo, zHi = zoneRange(zone)
+    -- do not chase into the deepest part of the zone (the boss sits at the far end)
+    local deepCut = zLo + (zHi - zLo) * CFG.deepCutFrac
     local root = getChar()
     if not root then return nil end
     local myX, myZ = root.Position.X, root.Position.Z
@@ -451,7 +456,7 @@ local function pickTarget(zone)
             local dx, dz = b.x - myX, b.z - myZ
             local d2 = dx * dx + dz * dz
             if d2 <= vis * vis
-                and b.z <= zHi and b.z >= (zLo - 20)
+                and b.z <= zHi and b.z >= deepCut
                 and not (b.capBy and b.capBy ~= lp.UserId and (now - (b.capAt or 0)) < 1.6)
                 and not (b.escAt and (now - b.escAt) < 2.0)
             then
@@ -494,10 +499,27 @@ local function hunt(zone, timeout)
                 elseif now >= nextTry then
                     hum:MoveTo(Vector3.new(best.x, root.Position.Y, best.z))
                     task.wait(0.15)
-                    tapF()
-                    task.wait(0.5)
-                    tapF()
-                    log(string.format("hunt pounce id=%s d=%.1f sp=%s pos=%.0f,%.0f", tostring(bestId), bestD, tostring(best.sp), root.Position.X, root.Position.Z))
+                    tapF()                         -- hunt on (aim ring)
+                    local aimT0 = os.clock()
+                    local lost = false
+                    while os.clock() - aimT0 < CFG.aimHold do
+                        local bb = tracked[bestId]
+                        local r2 = getChar()
+                        if bb and bb.x and r2 then
+                            local ddx, ddz = bb.x - r2.Position.X, bb.z - r2.Position.Z
+                            if ddx * ddx + ddz * ddz > (CFG.pounceRange * 1.35) ^ 2 then
+                                lost = true
+                                break
+                            end
+                            hum:MoveTo(Vector3.new(bb.x, r2.Position.Y, bb.z))
+                        else
+                            lost = true
+                            break
+                        end
+                        task.wait(0.08)
+                    end
+                    tapF()                         -- pounce
+                    log(string.format("hunt pounce id=%s d=%.1f sp=%s aim=%.2f%s pos=%.0f,%.0f", tostring(bestId), bestD, tostring(best.sp), os.clock() - aimT0, lost and " LOST" or "", root.Position.X, root.Position.Z))
                     nextTry = now + CFG.pounceCooldown
                     task.wait(1.0)
                 else
@@ -819,32 +841,38 @@ task.spawn(function()
             end
             if not CFG.autoHunt then task.wait(0.5); return end
             local zone = bestZone()
-            -- stay on the track until the next zone is unlocked
+            -- push-train on the track only while the next zone is close (>= trainNearFrac of its needs)
             if CFG.trainTillNext and zone < ZONE_MAX then
                 local nz = zone + 1
                 local spd = zoneSpeed(nz) or 0
                 local sta = zoneStamina(nz) or 0
                 local ss = attr("SpeedStat", 0)
                 local st = attr("StaminaMax", 0)
+                local needS = math.max(1, spd)
+                local needT = math.max(1, sta)
+                local near = st >= needT * CFG.trainNearFrac and ss >= needS * CFG.trainNearFrac
                 if ss < spd or st < sta then
-                    if state ~= ("train-next" .. nz) then
-                        state = "train-next" .. nz
-                        log(string.format("training for zone %d: ss %.0f/%.0f stam %.0f/%.0f", nz, ss, spd, st, sta))
-                    end
-                    if lp:GetAttribute("Training") ~= true then
-                        startTrain()
-                    end
-                    if lp:GetAttribute("Training") == true then
-                        local tb = Remotes:FindFirstChild("TrackBoost")
-                        if tb and os.clock() - lastBoost > 4 then
-                            lastBoost = os.clock()
-                            pcall(function() tb:FireServer() end)
+                    if near then
+                        if state ~= ("train-next" .. nz) then
+                            state = "train-next" .. nz
+                            log(string.format("training for zone %d: ss %.0f/%.0f stam %.0f/%.0f", nz, ss, spd, st, sta))
                         end
+                        if lp:GetAttribute("Training") ~= true then
+                            startTrain()
+                        end
+                        if lp:GetAttribute("Training") == true then
+                            local tb = Remotes:FindFirstChild("TrackBoost")
+                            if tb and os.clock() - lastBoost > 4 then
+                                lastBoost = os.clock()
+                                pcall(function() tb:FireServer() end)
+                            end
+                        end
+                        task.wait(0.5)
+                        return
                     end
-                    task.wait(0.5)
-                    return
+                else
+                    log(string.format("zone %d requirements met (ss %.0f stam %.0f)", nz, ss, st))
                 end
-                log(string.format("zone %d unlocked! ss=%.0f stam=%.0f", nz, ss, st))
             end
             if lp:GetAttribute("Training") == true then
                 stopTrain()
