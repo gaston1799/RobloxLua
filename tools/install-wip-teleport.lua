@@ -34,7 +34,7 @@ local source = [====[--[[
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.108"
+local WIP_VERSION = "0.7.109"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -3754,13 +3754,43 @@ function Combat.resolveModules()
     return nil
 end
 
+-- VirtualInputManager:SendKeyEvent feeds this client's own UserInputService /
+-- ContextActionService handlers inside the game process, so the Q attack action
+-- runs even while this Roblox window is not focused (the executor keypress /
+-- keyrelease is an OS-level key press: it only reaches the focused window).
+local attackVim
+local function getAttackVim()
+    if attackVim == nil then
+        local ok, vim = pcall(function() return game:GetService("VirtualInputManager") end)
+        attackVim = (ok and vim) or false
+    end
+    return attackVim or nil
+end
+
 local function sendKey(key)
-    if Combat.held or type(keypress) ~= "function" or type(keyrelease) ~= "function" then return end
+    if Combat.held then return end
     Combat.held = true
     task.spawn(function()
-        local pressed = pcall(keypress, key)
-        if pressed then task.wait(CFG.attackHold) end
-        pcall(keyrelease, key)
+        if key == CFG.attackKey then
+            local vim = getAttackVim()
+            if vim then
+                local okVim = pcall(function()
+                    vim:SendKeyEvent(true, Enum.KeyCode.Q, false, game)
+                    task.wait(CFG.attackHold)
+                    vim:SendKeyEvent(false, Enum.KeyCode.Q, false, game)
+                end)
+                if okVim then
+                    Combat.last = os.clock()
+                    Combat.held = false
+                    return
+                end
+            end
+        end
+        if type(keypress) == "function" and type(keyrelease) == "function" then
+            local pressed = pcall(keypress, key)
+            if pressed then task.wait(CFG.attackHold) end
+            pcall(keyrelease, key)
+        end
         Combat.last = os.clock()
         Combat.held = false
     end)
@@ -3814,9 +3844,13 @@ local function doAttack(enemy, root)
     if not Combat.inMeleeBox(enemy, root) then return end
     local now = os.clock()
     if now - Combat.last < CFG.attackInterval then return end
-    -- PvP target: press Q so the game's own attack path runs (animation + the
-    -- same FireAttack); direct module calls are used for PvE only
-    if mods and mods.fireAttack and not (enemy.pvp and CFG.pvpUseKey) then
+    -- Press Q (VirtualInputManager, Focus independent) so the game's own attack
+    -- action runs: it plays the 3-step punch/sword animation cycle, calls
+    -- FireAttack itself and gates the cadence with its own 0.6 s wait.
+    -- Direct FireAttack plays no animation, so it is only the fallback when
+    -- VirtualInputManager is unavailable, or when PvP wants direct (pvpUseKey=false).
+    local wantKey = (enemy.pvp and CFG.pvpUseKey) or (not enemy.pvp and getAttackVim() ~= nil)
+    if mods and mods.fireAttack and not wantKey then
         Combat.counter = Combat.counter % 60 + 1
         Combat.last = now
         -- 6th argument true skips the AutoAttack icon deselect the Q action does
