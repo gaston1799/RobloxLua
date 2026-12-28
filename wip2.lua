@@ -1,7 +1,7 @@
 --=====================================================================
 --  WIP2  |  Grow Tails! automation  |  v0.2.0
 --=====================================================================
-local WIP2_VERSION = "0.8.5"
+local WIP2_VERSION = "0.8.6"
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -550,7 +550,7 @@ local function hunt(zone, timeout)
                     end
                     tapF()                         -- pounce
                     log(string.format("hunt pounce id=%s d=%.1f sp=%s aim=%.2f%s pos=%.0f,%.0f", tostring(bestId), bestD, tostring(best.sp), os.clock() - aimT0, lost and " LOST" or "", root.Position.X, root.Position.Z))
-                    nextTry = now + CFG.pounceCooldown
+                    nextTry = os.clock() + CFG.pounceCooldown
                     task.wait(1.0)
                 else
                     local px2, pz2 = beastPos(best, now)
