@@ -1,7 +1,7 @@
 --=====================================================================
 --  WIP2  |  Grow Tails! automation  |  v0.2.0
 --=====================================================================
-local WIP2_VERSION = "0.13.1"
+local WIP2_VERSION = "0.13.3"
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -858,31 +858,32 @@ local lastPenBest = 0
 local lastBoost = 0
 local function deposit()
     if lp:GetAttribute("Carrying") ~= true then return true end
-    local px, pz = penPoint()
-    if not px then log("deposit: no pen point"); return false end
-    navTo(px, pz, 25, 4)
-    task.wait(0.25)
-    Remotes:FindFirstChild("Deposit"):FireServer()
-    local t0 = os.clock()
-    while os.clock() - t0 < 1.5 do
-        task.wait(0.1)
-        if lp:GetAttribute("Carrying") ~= true then
-            if os.clock() - lastPenBest > 5 then
-                lastPenBest = os.clock()
-                local pb = Remotes:FindFirstChild("PenEquipBest")
-                if pb then pb:FireServer() end
-            end
-            log("deposit ok income=" .. string.format("%.1f", attr("Income", 0)))
-            if os.clock() - lastPenBest > 3 then
+    for attempt = 1, 3 do
+        local px, pz = penPoint()
+        if not px then log("deposit: no pen point"); return false end
+        navTo(px, pz, 15, 3)
+        task.wait(0.25)
+        Remotes:FindFirstChild("Deposit"):FireServer()
+        local t0 = os.clock()
+        while os.clock() - t0 < 1.5 do
+            task.wait(0.1)
+            if lp:GetAttribute("Carrying") ~= true then
+                if os.clock() - lastPenBest > 5 then
+                    lastPenBest = os.clock()
+                    local pb = Remotes:FindFirstChild("PenEquipBest")
+                    if pb then pb:FireServer() end
+                end
+                log("deposit ok income=" .. string.format("%.1f", attr("Income", 0)))
                 lastPenBest = os.clock()
                 local pb2 = Remotes:FindFirstChild("PenEquipBest")
                 if pb2 then pcall(function() pb2:FireServer() end) end
                 equipBestTailUI()
+                return true
             end
-            return true
         end
+        log("deposit: still carrying (attempt " .. attempt .. ")")
+        task.wait(0.3)
     end
-    log("deposit: still carrying")
     return false
 end
 
@@ -1141,7 +1142,15 @@ task.spawn(function()
             if lp:GetAttribute("Carrying") == true then
                 state = "escape"
                 if lp:GetAttribute("Training") == true then stopTrain() end
-                if escapeHome() then deposit() end
+                if escapeHome() then
+                    if deposit() then
+                        handleEggs()
+                        collectEssence()
+                        autoGrow()
+                        doClaims()
+                        doUpgrades()
+                    end
+                end
                 task.wait(0.2)
                 return
             end
@@ -1194,6 +1203,12 @@ task.spawn(function()
                     -- started inside a zone: walk out to the hub and back in so spawn events (species data) are re-sent
                     log("re-entering from hub to refresh beast species data")
                     navTo(HUB_GATE_X, HUB_GATE_Z, 30, 8)
+                    task.wait(0.2)
+                    return
+                end
+                if (lp:GetAttribute("EssencePieces") or 0) > 0 then
+                    log("boot: collecting essence pieces=" .. tostring(lp:GetAttribute("EssencePieces")))
+                    collectEssence()
                     task.wait(0.2)
                     return
                 end
