@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.109"
+local WIP_VERSION = "0.7.110"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -763,7 +763,7 @@ function Fast.probeBossFx()
                     local char = LocalPlayer.Character
                     local root = char and char:FindFirstChild("HumanoidRootPart")
                     if root then extra = string.format(" me=(%.0f,%.0f)", root.Position.X, root.Position.Z) end
-                    teamLog("bossfx", nm .. " " .. tostring(okS and text or "?") .. extra, 0.7)
+                    if Fast.log then Fast.log("bossfx", nm .. " " .. tostring(okS and text or "?") .. extra, 0.7) end
                 end)
             end)
         end
@@ -3859,6 +3859,8 @@ local function doAttack(enemy, root)
         return
     end
     if Combat.held then return end
+    Combat.attacks = Combat.attacks + 1
+    teamLog("combat", string.format("attacks=%d style=melee-q vim=%s", Combat.attacks, tostring(getAttackVim() ~= nil)), 10)
     sendKey(CFG.attackKey)
 end
 
