@@ -34,7 +34,7 @@ local source = [====[--[[
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.118"
+local WIP_VERSION = "0.7.119"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -2802,106 +2802,64 @@ end
 -- wave; after a timeout the game also teleports the party into the next area.
 -- Returns a per-account point near the centre of the nearest area ahead of pos
 -- (skipping the one the bot is already in), or nil when no area is ahead.
+-- Dungeon gate layout (static -- probed from DungeonMap): every themed map is
+-- a chain of 3 areas along +Z at the same X:
+--   Area1 centre z=35, Divider_Gate1 z=170, Area2 centre z=375,
+--   Divider_Gate2 z=510, Area3 centre z=715.
+-- The GateStreet opening is 70 studs wide in X (X-35 .. X+35) and 40 deep in Z
+-- (gateZ-20 .. gateZ+20); GapWall flanks it at X-35.5 / X+35.5.
+-- Toy (DungeonMap.ToyRoom, around the origin) has no gate: the game teleports
+-- straight to City.
+Fast.dungeonGateMaps = {
+    City    = { x = 1200 },
+    Neon    = { x = 2600 },
+    Rainbow = { x = 4000 },
+    Ice     = { x = 5400 },
+    Volcano = { x = 6800 },
+    Electro = { x = 8200 },
+    Mecha   = { x = 9600 },
+}
+Fast.DUNGEON_GATE_Z = { 170, 510 }
+Fast.DUNGEON_AREA_Z = { 35, 375, 715 }
+
+-- Returns a per-account point near the centre of the nearest area ahead of pos
+-- (through its gate), or nil when no area is ahead / we are in Toy.
 local function dungeonGateGoal(pos)
     if game.PlaceId == 5712833750 then return nil end
     local mapFolder = Workspace:FindFirstChild("DungeonMap")
-    if not mapFolder then return nil end
-    -- Toy (ToyRoom) is one room with no Areas/Divider gates: the exit is the
-    -- Door in its east wall (Panel at x=258.5, z=190, opening z 145..235).
-    -- Target the centre of that opening (small per-account z jitter) instead of
-    -- another map's area centre, which is far outside the room (bots ran into
-    -- the wall beside the door).
-    local toy = mapFolder:FindFirstChild("ToyRoom")
-    if toy then
-        local floor = toy:FindFirstChild("Floor")
-        if floor and floor:IsA("BasePart")
-            and math.abs(pos.X - floor.Position.X) <= floor.Size.X / 2
-            and math.abs(pos.Z - floor.Position.Z) <= floor.Size.Z / 2 then
-            local door = toy:FindFirstChild("Door")
-            local panel = door and door:FindFirstChild("Panel")
-            if panel and panel:IsA("BasePart") then
-                local jitter = ((LocalPlayer.UserId % 5) - 2) * 8
-                return Vector3.new(panel.Position.X - 4, pos.Y, panel.Position.Z + jitter)
-            end
-        end
+    local toy = mapFolder and mapFolder:FindFirstChild("ToyRoom")
+    local toyFloor = toy and toy:FindFirstChild("Floor")
+    if toyFloor and toyFloor:IsA("BasePart")
+        and math.abs(pos.X - toyFloor.Position.X) <= toyFloor.Size.X / 2
+        and math.abs(pos.Z - toyFloor.Position.Z) <= toyFloor.Size.Z / 2 then
+        return nil
     end
-    -- pick the dungeon map nearest to the bot (maps sit at different X)
-    local bestMap, bestDist = nil, math.huge
-    for _, map in ipairs(mapFolder:GetChildren()) do
-        local areas = map:FindFirstChild("Areas")
-        local ref = nil
-        if areas then
-            local area1 = areas:FindFirstChild("Area1")
-            local spawns = area1 and area1:FindFirstChild("EnemySpawns")
-            if spawns then
-                for _, d in ipairs(spawns:GetChildren()) do
-                    if d:IsA("BasePart") then ref = d; break end
-                end
-            end
-        end
-        if not ref then
-            local divider = map:FindFirstChild("Divider_Gate1", true)
-            local street = divider and divider:FindFirstChild("GateStreet", true)
-            if street and street:IsA("BasePart") then ref = street
-            elseif divider and divider:IsA("BasePart") then ref = divider end
-        end
-        if ref then
-            local d = math.abs(pos.X - ref.Position.X)
-            if d < bestDist then bestDist = d; bestMap = map end
-        end
+    local bestX, bestDist = nil, math.huge
+    for _, m in pairs(Fast.dungeonGateMaps) do
+        local d = math.abs(pos.X - m.x)
+        if d < bestDist then bestDist, bestX = d, m.x end
     end
-    if not bestMap or bestDist > 1500 then return nil end
-
-    -- nearest area centre (EnemySpawns centroid) ahead of the bot
-    local areas = bestMap:FindFirstChild("Areas")
-    if not areas then return nil end
-    local bestZ, bestX = nil, nil
-    for _, area in ipairs(areas:GetChildren()) do
-        local spawns = area:FindFirstChild("EnemySpawns")
-        if spawns then
-            local sx, sz, n = 0, 0, 0
-            for _, d in ipairs(spawns:GetChildren()) do
-                if d:IsA("BasePart") then
-                    sx = sx + d.Position.X
-                    sz = sz + d.Position.Z
-                    n = n + 1
-                end
-            end
-            if n > 0 then
-                local cx, cz = sx / n, sz / n
-                if cz > pos.Z + 25 and (not bestZ or cz < bestZ) then
-                    bestZ, bestX = cz, cx
-                end
-            end
-        end
+    if not bestX or bestDist > 700 then return nil end
+    local bestZ = nil
+    for _, az in ipairs(Fast.DUNGEON_AREA_Z) do
+        if az > pos.Z + 25 and (not bestZ or az < bestZ) then bestZ = az end
     end
-    if not bestX then return nil end
-
-    -- Divider gate in the way (Divider_Gate1/2.GateStreet: 70 studs wide in X,
-    -- 40 deep in Z, flanked by GapWall): a straight line to the offset area
-    -- centre clips the wall beside the opening, so line up in front of the gate
-    -- centre first, then walk through it.
-    local gateX, gateZ = nil, nil
-    for _, dn in ipairs({ "Divider_Gate1", "Divider_Gate2" }) do
-        local div = bestMap:FindFirstChild(dn)
-        local street = div and div:FindFirstChild("GateStreet", true)
-        if street and street:IsA("BasePart") then
-            local gp = street.Position
-            if gp.Z > pos.Z - 2 and gp.Z < bestZ and (not gateZ or gp.Z < gateZ) then
-                gateX, gateZ = gp.X, gp.Z
-            end
-        end
+    if not bestZ then return nil end
+    -- Divider gate in the way: line up with the opening centre first, then walk
+    -- through it (a diagonal line to the offset area centre clips the GapWall).
+    local gateZ = nil
+    for _, gz in ipairs(Fast.DUNGEON_GATE_Z) do
+        if gz > pos.Z - 2 and gz < bestZ and (not gateZ or gz < gateZ) then gateZ = gz end
     end
-    if gateX then
+    if gateZ then
         local jx = ((LocalPlayer.UserId % 5) - 2) * 6
-        local aligned = math.abs(pos.X - (gateX + jx)) <= 14
+        local aligned = math.abs(pos.X - (bestX + jx)) <= 14
         if not aligned then
-            return Vector3.new(gateX + jx, pos.Y, gateZ - 25)
+            return Vector3.new(bestX + jx, pos.Y, gateZ - 25)
         end
-        return Vector3.new(gateX + jx, pos.Y, gateZ + 25)
+        return Vector3.new(bestX + jx, pos.Y, gateZ + 25)
     end
-
-    -- deterministic per-account offset near that centre so bots do not stack
+    -- deterministic per-account offset near the area centre so bots do not stack
     local angle = (LocalPlayer.UserId % 360) * math.rad(1)
     local radius = 8 + (LocalPlayer.UserId % 9)
     return Vector3.new(bestX + math.cos(angle) * radius, pos.Y, bestZ + math.sin(angle) * radius)
