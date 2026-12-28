@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.116"
+local WIP_VERSION = "0.7.117"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -2805,6 +2805,25 @@ local function dungeonGateGoal(pos)
     if game.PlaceId == 5712833750 then return nil end
     local mapFolder = Workspace:FindFirstChild("DungeonMap")
     if not mapFolder then return nil end
+    -- Toy (ToyRoom) is one room with no Areas/Divider gates: the exit is the
+    -- Door in its east wall (Panel at x=258.5, z=190, opening z 145..235).
+    -- Target the centre of that opening (small per-account z jitter) instead of
+    -- another map's area centre, which is far outside the room (bots ran into
+    -- the wall beside the door).
+    local toy = mapFolder:FindFirstChild("ToyRoom")
+    if toy then
+        local floor = toy:FindFirstChild("Floor")
+        if floor and floor:IsA("BasePart")
+            and math.abs(pos.X - floor.Position.X) <= floor.Size.X / 2
+            and math.abs(pos.Z - floor.Position.Z) <= floor.Size.Z / 2 then
+            local door = toy:FindFirstChild("Door")
+            local panel = door and door:FindFirstChild("Panel")
+            if panel and panel:IsA("BasePart") then
+                local jitter = ((LocalPlayer.UserId % 5) - 2) * 8
+                return Vector3.new(panel.Position.X - 4, pos.Y, panel.Position.Z + jitter)
+            end
+        end
+    end
     -- pick the dungeon map nearest to the bot (maps sit at different X)
     local bestMap, bestDist = nil, math.huge
     for _, map in ipairs(mapFolder:GetChildren()) do
