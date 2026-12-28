@@ -34,7 +34,7 @@ local source = [====[--[[
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.117"
+local WIP_VERSION = "0.7.118"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -2876,6 +2876,30 @@ local function dungeonGateGoal(pos)
         end
     end
     if not bestX then return nil end
+
+    -- Divider gate in the way (Divider_Gate1/2.GateStreet: 70 studs wide in X,
+    -- 40 deep in Z, flanked by GapWall): a straight line to the offset area
+    -- centre clips the wall beside the opening, so line up in front of the gate
+    -- centre first, then walk through it.
+    local gateX, gateZ = nil, nil
+    for _, dn in ipairs({ "Divider_Gate1", "Divider_Gate2" }) do
+        local div = bestMap:FindFirstChild(dn)
+        local street = div and div:FindFirstChild("GateStreet", true)
+        if street and street:IsA("BasePart") then
+            local gp = street.Position
+            if gp.Z > pos.Z - 2 and gp.Z < bestZ and (not gateZ or gp.Z < gateZ) then
+                gateX, gateZ = gp.X, gp.Z
+            end
+        end
+    end
+    if gateX then
+        local jx = ((LocalPlayer.UserId % 5) - 2) * 6
+        local aligned = math.abs(pos.X - (gateX + jx)) <= 14
+        if not aligned then
+            return Vector3.new(gateX + jx, pos.Y, gateZ - 25)
+        end
+        return Vector3.new(gateX + jx, pos.Y, gateZ + 25)
+    end
 
     -- deterministic per-account offset near that centre so bots do not stack
     local angle = (LocalPlayer.UserId % 360) * math.rad(1)
