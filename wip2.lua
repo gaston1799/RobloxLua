@@ -1,7 +1,7 @@
 --=====================================================================
 --  WIP2  |  Grow Tails! automation  |  v0.2.0
 --=====================================================================
-local WIP2_VERSION = "0.7.1"
+local WIP2_VERSION = "0.8.1"
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -57,6 +57,7 @@ local CFG = {
     logFile = "wip2.log",
     autoHunt = true,
     autoTrain = true,
+    trainTillNext = true,       -- stay on the track until the next zone's requirements are met
     antiKickIdle = true,
     antiKickInput = true,
     pounceRange = 58,
@@ -656,11 +657,21 @@ local function doClaims(force)
         end
     end
     fire("ClaimDaily")
+    task.wait(0.25)
     fire("ClaimOffline")
+    task.wait(0.25)
     fire("ClaimFreeBeast")
+    task.wait(0.25)
     fire("IndexClaim", 0, "All")
-    for i = 1, 3 do fire("DailyClaim", i) end
-    for i = 1, 12 do fire("ClaimGift", i) end
+    task.wait(0.25)
+    for i = 1, 3 do
+        fire("DailyClaim", i)
+        task.wait(0.25)
+    end
+    for i = 1, 8 do
+        fire("ClaimGift", i)
+        task.wait(0.35)
+    end
     log("claims fired")
 end
 
@@ -799,17 +810,45 @@ task.spawn(function()
                 task.wait(0.5)
                 return
             end
-            if lp:GetAttribute("Training") == true then
-                stopTrain()
-            end
             if lp:GetAttribute("Carrying") == true then
                 state = "escape"
+                if lp:GetAttribute("Training") == true then stopTrain() end
                 if escapeHome() then deposit() end
                 task.wait(0.2)
                 return
             end
             if not CFG.autoHunt then task.wait(0.5); return end
             local zone = bestZone()
+            -- stay on the track until the next zone is unlocked
+            if CFG.trainTillNext and zone < ZONE_MAX then
+                local nz = zone + 1
+                local spd = zoneSpeed(nz) or 0
+                local sta = zoneStamina(nz) or 0
+                local ss = attr("SpeedStat", 0)
+                local st = attr("StaminaMax", 0)
+                if ss < spd or st < sta then
+                    if state ~= ("train-next" .. nz) then
+                        state = "train-next" .. nz
+                        log(string.format("training for zone %d: ss %.0f/%.0f stam %.0f/%.0f", nz, ss, spd, st, sta))
+                    end
+                    if lp:GetAttribute("Training") ~= true then
+                        startTrain()
+                    end
+                    if lp:GetAttribute("Training") == true then
+                        local tb = Remotes:FindFirstChild("TrackBoost")
+                        if tb and os.clock() - lastBoost > 4 then
+                            lastBoost = os.clock()
+                            pcall(function() tb:FireServer() end)
+                        end
+                    end
+                    task.wait(0.5)
+                    return
+                end
+                log(string.format("zone %d unlocked! ss=%.0f stam=%.0f", nz, ss, st))
+            end
+            if lp:GetAttribute("Training") == true then
+                stopTrain()
+            end
             if state ~= ("goto-zone" .. zone) then
                 state = "goto-zone" .. zone
                 log(string.format("best zone=%d ss=%.1f stamMax=%.0f", zone, attr("SpeedStat", 0), attr("StaminaMax", 0)))
