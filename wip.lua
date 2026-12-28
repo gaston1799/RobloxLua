@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.110"
+local WIP_VERSION = "0.7.111"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -1442,6 +1442,26 @@ local function startCoordination()
                                 coordination.routeStatus = "Waiting for leader server settings"
                             else
                                 if allowPublic then
+                                    -- Room check: the leader must not keep the team in (or jump back to) a
+                                    -- public server that cannot hold the whole roster. roomNow = free slots in
+                                    -- my current server; needRoom = the followers that still have to join me.
+                                    local teamCount = 0
+                                    for _ in pairs(received) do teamCount = teamCount + 1 end
+                                    local roomNow = nil
+                                    pcall(function()
+                                        local psvc = game:GetService("Players")
+                                        local maxP = tonumber(psvc.MaxPlayers)
+                                        if maxP and maxP > 0 then roomNow = maxP - #psvc:GetPlayers() end
+                                    end)
+                                    local needRoom = math.max(0, teamCount - 1)
+                                    if LocalPlayer.UserId == remoteLeader and coordination.publicJob == game.JobId
+                                        and roomNow ~= nil and roomNow < needRoom then
+                                        coordination.publicJob = nil
+                                        publicFallbackJob = nil
+                                        saveSettings()
+                                        coordination.publicListStatus = "Current public server is full; picking another"
+                                        coordination.nextPublicCheck = nil
+                                    end
                                     if LocalPlayer.UserId == remoteLeader and not coordination.publicJob
                                         and (not coordination.nextPublicCheck or os.clock() >= coordination.nextPublicCheck) then
                                         coordination.nextPublicCheck = os.clock() + 30
@@ -1458,7 +1478,7 @@ local function startCoordination()
                                                 end
                                             end
                                         end
-                                        if game.JobId ~= "" and not currentIsPrivate then
+                                        if game.JobId ~= "" and not currentIsPrivate and (roomNow == nil or roomNow >= needRoom) then
                                             coordination.publicJob = game.JobId
                                             coordination.publicListStatus = "Using current public server"
                                         else
