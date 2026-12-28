@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.120"
+local WIP_VERSION = "0.7.121"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -90,6 +90,7 @@ local CFG = {
     cameraCloseBack = 3,      -- studs the camera backs off at point-blank
     cameraBack = 14,          -- third-person chase camera: studs behind the character (was a head-anchored first-person view)
     cameraUp = 7,             -- third-person chase camera: studs above the character
+    cursorEdgeMargin = 80,    -- px: keep the real cursor this far inside the viewport (KVM edge switch / Input Director would take over the other PC)
     skillTopDownHeight = 26,  -- camera height above the target for AoE skill aiming
     hatchInterval = 2.5,      -- seconds between pet-shop hatches (server rate limits bursts)
     hatchReserve = 0,         -- shards kept back from auto hatch
@@ -3996,7 +3997,25 @@ local function releaseCamera()
     end
 end
 
+-- Keep the real cursor inside an inset of the viewport: the KVM edge switch
+-- (Input Director on this PC) steals the mouse to the other PC when the cursor
+-- reaches the screen edge, so never send it there. x/y are screen coordinates;
+-- viewport coordinate = x - Fast.cursorBias (see Skill.aimAt).
+local function safeCursorPoint(x, y)
+    local cam = workspace.CurrentCamera
+    local margin = CFG.cursorEdgeMargin or 80
+    if not cam then return x, y end
+    local vx, vy = cam.ViewportSize.X, cam.ViewportSize.Y
+    local bias = Fast.cursorBias
+    local bx = bias and bias.X or 0
+    local by = bias and bias.Y or 0
+    local minX, maxX = margin + bx, math.max(margin + bx, vx - margin + bx)
+    local minY, maxY = margin + by, math.max(margin + by, vy - margin + by)
+    return math.clamp(x, minX, maxX), math.clamp(y, minY, maxY)
+end
+
 local function mouseMoveTo(x, y)
+    x, y = safeCursorPoint(x, y)
     if type(mousemoveabs) == "function" then
         if pcall(mousemoveabs, x, y) then return true end
     end
@@ -4325,6 +4344,13 @@ end
 function Skill.aimAt(cam, pos)
     local vp = cam:WorldToViewportPoint(pos)
     if vp.Z <= 0 then return false end
+    -- never move the real cursor near the screen edge (KVM edge switch): if the
+    -- target is still off-centre because the camera is turning to it, wait.
+    local edge = CFG.cursorEdgeMargin or 80
+    local vs = cam.ViewportSize
+    if vp.X < edge or vp.X > vs.X - edge or vp.Y < edge or vp.Y > vs.Y - edge then
+        return false
+    end
     local want = Vector2.new(vp.X, vp.Y)
     if not Skill.cursorBias then
         if Skill.calibWant then
@@ -4333,6 +4359,7 @@ function Skill.aimAt(cam, pos)
             Skill.calibWant = nil
             if math.abs(bias.X) < 300 and math.abs(bias.Y) < 300 then
                 Skill.cursorBias = bias
+                Fast.cursorBias = bias
             end
             return false
         end
@@ -4655,7 +4682,19 @@ function Skill.tick(root, humanoid, char, enemy, enemyPos, nearEnemies, dodging)
             local cand, count = Skill.clusterAim(alive, def, root)
             if cand then
                 local cp = getEnemyPos(cand)
-                if cp then
+                -- only aim at the cluster candidate when it projects inside the
+                -- safe cursor area (not off to the screen edge); otherwise keep
+                -- the camera target as the aim point
+                local keep = false
+                local camc = workspace.CurrentCamera
+                if cp and camc then
+                    local cvp = camc:WorldToViewportPoint(cp)
+                    local m2 = (CFG.cursorEdgeMargin or 80) + 20
+                    local cvs = camc.ViewportSize
+                    keep = cvp.Z > 0 and cvp.X >= m2 and cvp.X <= cvs.X - m2
+                        and cvp.Y >= m2 and cvp.Y <= cvs.Y - m2
+                end
+                if cp and keep then
                     enemyPos = cp
                     Skill.cluster = count
                 end
