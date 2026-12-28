@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.115"
+local WIP_VERSION = "0.7.116"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -72,7 +72,7 @@ local CFG = {
     attackInterval = 0.03,    -- minimum pause between Q presses
     attackHold = 0.05,        -- timing verified with the Q test
     attackKey = 0x51, -- Windows virtual-key code for Q
-    partyWorld = 4,   -- fast dungeon start: world index the first-on-pad party leader picks
+    partyWorld = 1,   -- fast dungeon start: world index the first-on-pad party leader picks
                       -- (1 Toy, 2 City, 3 Neon Grid, 4 Rainbow Neon, 5 Ice, 6 Volcano, 7 Electro, 8 Mecha;
                       -- clamped to the account's "reached"; 0 = leave the default world)
     proximityFailTimeout = 2.5, -- seconds after an activation finishes to call it "blocked"
@@ -4925,7 +4925,7 @@ local function moveToDungeonPad(root, humanoid, pad, dt)
                         Fast.partyWorldAt = nowParty
                         pcall(function() remote:FireServer("world", want) end)
                         teamLog("party", string.format("world -> %d (%s) members=%d", want, tostring(party.worlds and party.worlds[want] or "?"), #party.members), 3)
-                    elseif (want == 0 or tonumber(party.world) == want) and nowParty - (Fast.partyStartAt or 0) >= 1.2 then
+                    elseif (want == 0 or tonumber(party.world) == want) and nowParty - (Fast.partyStartAt or 0) >= 6 then
                         Fast.partyStartAt = nowParty
                         pcall(function() remote:FireServer("start") end)
                         teamLog("party", string.format("start fired world=%s reached=%s members=%d", tostring(party.world), tostring(party.reached), #party.members), 3)
