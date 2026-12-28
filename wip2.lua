@@ -1,7 +1,7 @@
 --=====================================================================
 --  WIP2  |  Grow Tails! automation  |  v0.2.0
 --=====================================================================
-local WIP2_VERSION = "0.13.4"
+local WIP2_VERSION = "0.15.0"
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -66,6 +66,8 @@ local CFG = {
     pounceCooldown = 3.3,
     aimHold = 1.5,             -- fallback: pounce after this long if the pct cannot be computed
     pouncePct = 88,            -- pounce only once the shown catch pct is at least this
+    specialRange = 600,        -- special (Secret/Eternal/Divine) beasts are followed this far
+    specialFresh = 3.0,        -- tracked-age limit while a special is being pursued
     minHold = 0.5,             -- never pounce sooner than this after focusing a target
     maxHold = 25,              -- pounce anyway after focusing one target this long
     focusRange = 180,          -- keep chasing the same target within this distance
@@ -476,10 +478,22 @@ end
 --=====================================================================
 -- TRAIN (track ring)
 --=====================================================================
+-- game setting "SlowMode" (Settings -> Slow): keeps the character from overshooting the training track
+local function setSlow(on)
+    if (lp:GetAttribute("SlowMode") == true) == on then return end
+    local ss = Remotes:FindFirstChild("SetSetting")
+    if ss then
+        pcall(function() ss:FireServer("SlowMode", on) end)
+        log("slow mode " .. (on and "ON" or "OFF"))
+        task.wait(0.15)
+    end
+end
+
 local function startTrain()
     if lp:GetAttribute("Training") == true then return true end
     local root = getChar()
     if not root then return false end
+    setSlow(true)
     local tx, tz = HubShape.trackNearest(root.Position.X, root.Position.Z)
     if tx then
         navTo(tx, tz, 15, 4)
@@ -494,7 +508,10 @@ local function startTrain()
 end
 
 local function stopTrain()
-    if lp:GetAttribute("Training") ~= true then return end
+    if lp:GetAttribute("Training") ~= true then
+        setSlow(false)
+        return
+    end
     local rem = Remotes:FindFirstChild("TrackRide")
     if rem then rem:FireServer(false) end
     local t0 = os.clock()
@@ -502,11 +519,151 @@ local function stopTrain()
         task.wait(0.1)
     end
     task.wait(0.3)
+    setSlow(false)
 end
 
 --=====================================================================
 -- HUNT
 --=====================================================================
+--=====================================================================
+-- CHAT: special spawn announcements ("A Secret/Eternal beast spawned in <Zone>")
+--=====================================================================
+local zoneNameToIdx = {}
+if World and World.biomes then
+    for i, b in ipairs(World.biomes) do
+        if b.name then zoneNameToIdx[string.lower(b.name)] = i end
+    end
+end
+local specialAlert = { zone = nil, t = 0 }
+
+local function onChatText(raw)
+    local text = tostring(raw or ""):gsub("<[^>]->", "")
+    local lower = text:lower()
+    if lower:find("spawned in", 1, true) then
+        local isSpecial = lower:find("secret", 1, true) or lower:find("eternal", 1, true) or lower:find("divine", 1, true)
+        if isSpecial then
+            for name, idx in pairs(zoneNameToIdx) do
+                if lower:find(name, 1, true) then
+                    specialAlert.zone = idx
+                    specialAlert.t = os.clock()
+                    log(string.format("chat: special spawn in zone %d (%s)", idx, name))
+                    break
+                end
+            end
+        end
+    end
+end
+
+task.spawn(function()
+    local ok, tcs = pcall(function() return game:GetService("TextChatService") end)
+    if not ok or not tcs then return end
+    local okc, c = pcall(function() return tcs.MessageReceived:Connect(function(m) onChatText(m.Text) end) end)
+    if okc then conns[#conns + 1] = c end
+    local okc2, c2 = pcall(function()
+        local tc = tcs:FindFirstChildOfClass("TextChatService")
+        local chans = tcs:FindFirstChild("TextChannels")
+        if chans then
+            for _, ch in ipairs(chans:GetChildren()) do
+                if ch:IsA("TextChannel") then
+                    ch.MessageAdded:Connect(function(m) onChatText(m.Text) end)
+                    break
+                end
+            end
+        end
+    end)
+end)
+
+--=====================================================================
+-- PET DATA (uid -> species) from DataDelta + pen attributes, for auto fuse
+--=====================================================================
+local petInfo = {}
+local stashList = {}
+local function notePet(uid, sp)
+    uid = tonumber(uid)
+    if uid and type(sp) == "number" then
+        petInfo[uid] = { s = sp }
+    end
+end
+
+onClient("DataDelta", function(payload)
+    if type(payload) ~= "table" then return end
+    for _, item in ipairs(payload) do
+        if type(item) == "table" and type(item[1]) == "table" then
+            local path, val = item[1], item[2]
+            if path[1] == "Beasts" and path[2] ~= nil then
+                local uid = tonumber(path[2])
+                if uid then
+                    if type(val) == "table" then
+                        notePet(uid, val.s)
+                    else
+                        petInfo[uid] = nil
+                    end
+                end
+            elseif path[1] == "Stash" and type(val) == "table" then
+                stashList = {}
+                for _, v in pairs(val) do
+                    local uid = tonumber(v)
+                    if uid then stashList[#stashList + 1] = uid end
+                end
+            end
+        end
+    end
+end)
+
+local function plotModel()
+    local map = workspace:FindFirstChild("Map")
+    local plots = map and map:FindFirstChild("Plots")
+    return plots and plots:FindFirstChild("Plot" .. tostring(lp:GetAttribute("Plot")))
+end
+
+-- pen pets: P<i> = "species|size|mult|mutation", PId<i> = uid
+local function syncPenPets()
+    local pm = plotModel()
+    if not pm then return end
+    for i = 1, 10 do
+        local pid = pm:GetAttribute("PId" .. i)
+        local desc = pm:GetAttribute("P" .. i)
+        if pid and type(desc) == "string" then
+            local sp = tonumber(desc:match("^(%d+)|")) or tonumber(desc:match("^(%d+)"))
+            if sp then notePet(pid, sp) end
+        end
+    end
+end
+
+local lastFuseTry = 0
+local function autoFuse()
+    if os.clock() - lastFuseTry < 20 then return end
+    syncPenPets()
+    local pen = {}
+    local pm = plotModel()
+    if pm then
+        for i = 1, 10 do
+            local pid = tonumber(pm:GetAttribute("PId" .. i))
+            if pid then pen[pid] = true end
+        end
+    end
+    local groups = {}
+    for _, uid in ipairs(stashList) do
+        local info = petInfo[uid]
+        if info and info.s and not pen[uid] then
+            local g = groups[info.s]
+            if not g then g = {}; groups[info.s] = g end
+            g[#g + 1] = uid
+        end
+    end
+    for sp, uids in pairs(groups) do
+        if #uids >= 3 then
+            local fg = Remotes:FindFirstChild("FuseGo")
+            if fg then
+                lastFuseTry = os.clock()
+                fg:FireServer("same", uids[1], uids[2], uids[3])
+                log(string.format("auto fuse: species %d uids %d,%d,%d", sp, uids[1], uids[2], uids[3]))
+            end
+            return
+        end
+    end
+end
+
 local function pickTarget(zone, preferId)
     local zLo, zHi = zoneRange(zone)
     -- do not chase into the deepest part of the zone (the boss sits at the far end)
@@ -519,11 +676,16 @@ local function pickTarget(zone, preferId)
     -- stick with the current focus target while it is still valid (its stamina keeps draining)
     if preferId then
         local b = tracked[preferId]
-        if b and b.x and (now - (b.t or 0) < CFG.snapFresh) then
+        if b and b.x and (now - (b.t or 0) < CFG.specialFresh) then
             local dx, dz = b.x - myX, b.z - myZ
             local d2 = dx * dx + dz * dz
             local fr = CFG.focusRange or vis
-            if d2 <= fr * fr
+            local spec = isSpecialSpecies(b.sp)
+            if spec and not (b.capBy and b.capBy ~= lp.UserId and (now - (b.capAt or 0)) < 1.6) then
+                -- special beasts (Secret/Eternal/Divine) are chased until caught: no range / depth limit
+                return b, preferId, math.sqrt(d2)
+            end
+            if not spec and d2 <= fr * fr
                 and b.z <= zHi and b.z >= deepCut
                 and not (b.capBy and b.capBy ~= lp.UserId and (now - (b.capAt or 0)) < 1.6)
                 and not (b.escAt and (now - b.escAt) < 2.0)
@@ -555,13 +717,16 @@ local function pickTarget(zone, preferId)
     end
     local best, bestId, bestD, bestScore
     for id, b in pairs(tracked) do
-        if b.x and (now - (b.t or 0) < CFG.snapFresh) then
+        if b.x and (now - (b.t or 0) < CFG.specialFresh) then
             local dx, dz = b.x - myX, b.z - myZ
             local d2 = dx * dx + dz * dz
-            if d2 <= vis * vis
-                and b.z <= zHi and b.z >= deepCut
+            local spec = isSpecialSpecies(b.sp)
+            local range = spec and (CFG.specialRange or 600) or vis
+            local okz = spec and (b.z <= zHi and b.z >= zLo) or (b.z <= zHi and b.z >= deepCut)
+            if d2 <= range * range
+                and okz
                 and not (b.capBy and b.capBy ~= lp.UserId and (now - (b.capAt or 0)) < 1.6)
-                and not (b.escAt and (now - b.escAt) < 2.0)
+                and (spec or not (b.escAt and (now - b.escAt) < 2.0))
             then
                 local d = math.sqrt(d2)
                 -- target the best beast in range: rarity first, then alpha / mutation, then distance
@@ -671,6 +836,7 @@ local function huntHeld()
 end
 
 local function hunt(zone, timeout)
+    setSlow(false)
     local t0 = os.clock()
     local nextTry = 0          -- pounce cooldown ends
     local nextLog = 0
@@ -1181,6 +1347,7 @@ task.spawn(function()
                         handleEggs()
                         collectEssence()
                         autoGrow()
+                        autoFuse()
                         doClaims()
                         doUpgrades()
                     end
@@ -1189,8 +1356,16 @@ task.spawn(function()
                 return
             end
             if not CFG.autoHunt then task.wait(0.5); return end
+            setSlow(false)
             local maxZone = bestZone()
             local specialZone = recentSpecialZone(maxZone)
+            if specialAlert.zone and os.clock() - specialAlert.t < 75 then
+                if specialAlert.zone <= maxZone then
+                    specialZone = specialAlert.zone
+                else
+                    specialAlert.zone = nil
+                end
+            end
             local zone = specialZone or maxZone
             if specialZone and zone ~= state:match("hunt%-zone(%d+)") then
                 log("diverting to zone " .. tostring(specialZone) .. " for a special spawn")
@@ -1264,6 +1439,7 @@ task.spawn(function()
                         handleEggs()
                         collectEssence()
                         autoGrow()
+                        autoFuse()
                         doClaims()
                         doUpgrades()
                     end
@@ -1392,6 +1568,7 @@ _G.WIP2 = {
     zoneSpeed = zoneSpeed,
     zoneStamina = zoneStamina,
     navTo = navTo,
+    autoFuse = autoFuse,
     stop = stopMe,
     deposit = deposit,
     escapeHome = escapeHome,
