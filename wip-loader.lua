@@ -1,5 +1,5 @@
 -- Standalone WIP entry point. Downloads the WIP teleport installer from the WIP branch.
-local url = "https://raw.githubusercontent.com/gaston1799/RobloxLua/7a930db076e56811d1de268465356688bb89f993/tools/install-wip-teleport.lua"
+local url = "https://raw.githubusercontent.com/gaston1799/RobloxLua/a0a44cfd775f5e1bd68ae39133f0eeeb0164edf3/tools/install-wip-teleport.lua"
 local ok, source = pcall(function() return game:HttpGet(url) end)
 if not ok or type(source) ~= "string" or source == "" or source:sub(1, 3) == "404" then
     warn("[WIP loader] Could not download the installer: " .. tostring(source))
