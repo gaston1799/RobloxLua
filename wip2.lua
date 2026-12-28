@@ -1,7 +1,7 @@
 --=====================================================================
 --  WIP2  |  Grow Tails! automation  |  v0.2.0
 --=====================================================================
-local WIP2_VERSION = "0.13.3"
+local WIP2_VERSION = "0.13.4"
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -939,6 +939,31 @@ end
 --=====================================================================
 -- TAIL GROWTH (bed GrowPrompt -> Remotes.Grow, spends essence)
 --=====================================================================
+local shortMult = { [""] = 1, K = 1e3, M = 1e6, B = 1e9, T = 1e12, Qa = 1e15, Qi = 1e18 }
+local function parseShort(str)
+    if type(str) ~= "string" then return nil end
+    local n, suf = str:match("^([%d%.]+)(%a*)$")
+    if not n then return nil end
+    local mult = shortMult[suf] or 1
+    return (tonumber(n) or 0) * mult
+end
+-- the bed billboard ("GT_GrowLabel") shows "<essence>/<needed>" for the next tail grow
+local function growBillboard()
+    local pg = lp:FindFirstChild("PlayerGui")
+    local bl = pg and pg:FindFirstChild("GT_GrowLabel", true)
+    if not bl then return nil end
+    for _, d in ipairs(bl:GetDescendants()) do
+        if d:IsA("TextLabel") then
+            local a, b = (d.Text or ""):match("^([%d%.]+%a*)/([%d%.]+%a*)$")
+            if a then
+                return { haveStr = a, needStr = b, have = parseShort(a) or 0, need = parseShort(b) or 0 }
+            end
+        end
+    end
+    return nil
+end
+
+local lastGrowNote = 0
 local function autoGrow()
     if lp:GetAttribute("Carrying") == true then return end
     local maxStage = GrowCfg.maxStage or 15
@@ -949,6 +974,15 @@ local function autoGrow()
     local bed = pm and pm:FindFirstChild("Bed")
     if not bed then return end
     navTo(bed.Position.X, bed.Position.Z, 15, 5)
+    task.wait(0.2)
+    local gb = growBillboard()
+    if gb and gb.need > 0 and gb.have < gb.need then
+        if os.clock() - lastGrowNote > 60 then
+            lastGrowNote = os.clock()
+            log(string.format("tail grow stage %d: %s/%s essence (%.0f short)", stage, gb.haveStr, gb.needStr, gb.need - gb.have))
+        end
+        return
+    end
     local g = Remotes:FindFirstChild("Grow")
     if not g then return end
     local misses = 0
