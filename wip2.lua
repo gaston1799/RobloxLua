@@ -1,7 +1,7 @@
 --=====================================================================
 --  WIP2  |  Grow Tails! automation  |  v0.2.0
 --=====================================================================
-local WIP2_VERSION = "0.5.5"
+local WIP2_VERSION = "0.7.1"
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -47,6 +47,7 @@ local Map = require(Shared.Config.Map)
 local HubShape = require(Shared.Config.HubShape)
 local World = require(Shared.Config.World)
 local CaptureFor = require(Shared.Config.CaptureFor)
+local Beasts = require(Shared.Config.Beasts)
 local SnapCodec = require(Shared.Logic.SnapCodec)
 
 --=====================================================================
@@ -191,8 +192,48 @@ local function guardianThreats()
     return out
 end
 
+--=====================================================================
+-- TAILS (auto equip best tail)
+--=====================================================================
+local ownTails = {}
+do
+    local tk = lp:GetAttribute("TailKey")
+    if type(tk) == "string" and tk ~= "" then ownTails[tk] = 1 end
+end
+
+local function tailNoteKey(key)
+    if type(key) ~= "string" or key == "" then return end
+    if ownTails[key] then return end
+    ownTails[key] = 1
+    local okb, best = pcall(Beasts.bestTailKey, ownTails)
+    if okb and type(best) == "string" and best ~= lp:GetAttribute("TailKey") then
+        local eq = Remotes:FindFirstChild("EquipTails")
+        if eq then
+            pcall(function() eq:FireServer(best) end)
+            log("tail equip " .. tostring(best) .. " (new " .. key .. ")")
+        end
+    end
+end
+
+local function checkBestTail()
+    local okb, best = pcall(Beasts.bestTailKey, ownTails)
+    if okb and type(best) == "string" and best ~= lp:GetAttribute("TailKey") then
+        local eq = Remotes:FindFirstChild("EquipTails")
+        if eq then
+            pcall(function() eq:FireServer(best) end)
+            log("tail equip " .. tostring(best))
+        end
+    end
+end
+
 onClient("FxEvent", function(kind, p)
-    if kind == "EssenceCollect" or kind == "Reveal" or kind == "EventBoardEnd" or kind == "PadLaunch" then return end
+    if kind == "Reveal" then
+        if type(p) == "table" and type(p.key) == "string" then
+            tailNoteKey(p.key)
+        end
+        return
+    end
+    if kind == "EssenceCollect" or kind == "EventBoardEnd" or kind == "PadLaunch" then return end
     if kind == "GuardianCaught" then
         log("FX GuardianCaught!")
     elseif kind == "HomeWindup" or kind == "Caught" then
@@ -526,6 +567,7 @@ local function penPoint()
 end
 
 local lastPenBest = 0
+local lastBoost = 0
 local function deposit()
     if lp:GetAttribute("Carrying") ~= true then return true end
     local px, pz = penPoint()
@@ -551,6 +593,55 @@ local function deposit()
 end
 
 --=====================================================================
+-- ESSENCE (walk over the crystals on our plot to collect them)
+--=====================================================================
+local function collectEssence()
+    if lp:GetAttribute("Carrying") == true then return end
+    local pieces = lp:GetAttribute("EssencePieces")
+    if type(pieces) ~= "number" or pieces <= 0 then return end
+    local cs = workspace:FindFirstChild("ClientShrines")
+    if not cs then return end
+    local spots, seen = {}, {}
+    for _, ch in ipairs(cs:GetChildren()) do
+        if ch.Name == "EssenceCrystal" then
+            local pp = ch.Position
+            local key = math.floor(pp.X + 0.5) .. "," .. math.floor(pp.Z + 0.5)
+            if not seen[key] then
+                seen[key] = true
+                spots[#spots + 1] = { x = pp.X, z = pp.Z }
+            end
+        end
+    end
+    if #spots == 0 then return end
+    local r0 = getChar()
+    if r0 then
+        local rx, rz = r0.Position.X, r0.Position.Z
+        table.sort(spots, function(a, b)
+            return (a.x - rx) ^ 2 + (a.z - rz) ^ 2 < (b.x - rx) ^ 2 + (b.z - rz) ^ 2
+        end)
+    end
+    local before = pieces
+    for _, sp in ipairs(spots) do
+        if not alive() then return end
+        if (lp:GetAttribute("EssencePieces") or 0) <= 0 then break end
+        local t0 = os.clock()
+        while os.clock() - t0 < 2.5 do
+            local r, hum = getChar()
+            if not r or not hum then break end
+            local dx, dz = sp.x - r.Position.X, sp.z - r.Position.Z
+            if dx * dx + dz * dz <= 5 then break end
+            hum:MoveTo(Vector3.new(sp.x, r.Position.Y, sp.z))
+            task.wait(0.07)
+        end
+        task.wait(0.12)
+    end
+    local after = lp:GetAttribute("EssencePieces")
+    if after ~= before then
+        log("essence collected " .. tostring(before) .. "->" .. tostring(after) .. " pending=" .. string.format("%.0f", lp:GetAttribute("EssencePending") or -1))
+    end
+end
+
+--=====================================================================
 -- CLAIMS (daily / offline / free beast / index)
 --=====================================================================
 local lastClaims = 0
@@ -568,7 +659,30 @@ local function doClaims(force)
     fire("ClaimOffline")
     fire("ClaimFreeBeast")
     fire("IndexClaim", 0, "All")
+    for i = 1, 3 do fire("DailyClaim", i) end
+    for i = 1, 12 do fire("ClaimGift", i) end
     log("claims fired")
+end
+
+--=====================================================================
+-- UPGRADES (spend cash on the upgrade tree, priority order)
+--=====================================================================
+local UPGRADE_ORDER = {
+    "PenSlots", "NestEgg", "GoldenShrine", "Dreamer",
+    "RunTraining", "LaunchPad", "EssenceFluff", "EssenceSpring",
+    "PounceReach", "PounceCooldown", "BeastForm",
+}
+local lastUpgrades = 0
+local function doUpgrades(force)
+    if not force and os.clock() - lastUpgrades < 25 then return end
+    lastUpgrades = os.clock()
+    local r = Remotes:FindFirstChild("BuyUpgrade")
+    if not r then return end
+    local before = lp:GetAttribute("UpBiome")
+    for _, id in ipairs(UPGRADE_ORDER) do
+        pcall(function() r:FireServer(id) end)
+        task.wait(0.08)
+    end
 end
 
 --=====================================================================
@@ -664,6 +778,7 @@ end
 task.spawn(function()
     log("wip2 v" .. WIP2_VERSION .. " started. uid=" .. tostring(lp.UserId) .. " place=" .. tostring(game.PlaceId))
     doClaims(true)
+    doUpgrades(true)
     while alive() do
         local ok, err = pcall(function()
             local ph = phase()
@@ -671,7 +786,15 @@ task.spawn(function()
                 state = "night-train"
                 handleEggs()
                 if CFG.autoTrain and lp:GetAttribute("Training") ~= true then
-                    startTrain()
+                    if startTrain() then log("night: training started") end
+                end
+                if lp:GetAttribute("Training") == true then
+                    -- catch the track boost window
+                    local tb = Remotes:FindFirstChild("TrackBoost")
+                    if tb and os.clock() - lastBoost > 4 then
+                        lastBoost = os.clock()
+                        pcall(function() tb:FireServer() end)
+                    end
                 end
                 task.wait(0.5)
                 return
@@ -702,7 +825,9 @@ task.spawn(function()
                         threatZone = nil
                         deposit()
                         handleEggs()
+                        collectEssence()
                         doClaims()
+                        doUpgrades()
                     end
                 end
             end
@@ -767,5 +892,8 @@ _G.WIP2 = {
     escapeHome = escapeHome,
     hunt = hunt,
     eggs = handleEggs,
+    essence = collectEssence,
+    bestTail = checkBestTail,
+    ownTails = ownTails,
 }
 log("API ready (_G.WIP2)")
