@@ -1,7 +1,7 @@
 --=====================================================================
 --  WIP2  |  Grow Tails! automation  |  v0.2.0
 --=====================================================================
-local WIP2_VERSION = "0.8.6"
+local WIP2_VERSION = "0.9.1"
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -48,6 +48,7 @@ local HubShape = require(Shared.Config.HubShape)
 local World = require(Shared.Config.World)
 local CaptureFor = require(Shared.Config.CaptureFor)
 local Beasts = require(Shared.Config.Beasts)
+local GrowCfg = require(Shared.Config.Grow)
 local SnapCodec = require(Shared.Logic.SnapCodec)
 
 --=====================================================================
@@ -696,6 +697,38 @@ local function collectEssence()
 end
 
 --=====================================================================
+-- TAIL GROWTH (bed GrowPrompt -> Remotes.Grow, spends essence)
+--=====================================================================
+local function autoGrow()
+    if lp:GetAttribute("Carrying") == true then return end
+    local maxStage = GrowCfg.maxStage or 15
+    local stage = lp:GetAttribute("TailStage") or 1
+    if stage >= maxStage then return end
+    local plots = workspace:FindFirstChild("Map") and workspace.Map:FindFirstChild("Plots")
+    local pm = plots and plots:FindFirstChild("Plot" .. tostring(lp:GetAttribute("Plot")))
+    local bed = pm and pm:FindFirstChild("Bed")
+    if not bed then return end
+    navTo(bed.Position.X, bed.Position.Z, 15, 5)
+    local g = Remotes:FindFirstChild("Grow")
+    if not g then return end
+    local misses = 0
+    for _ = 1, 8 do
+        local s = lp:GetAttribute("TailStage") or 1
+        if s >= maxStage then break end
+        g:FireServer()
+        task.wait(0.8)
+        local ns = lp:GetAttribute("TailStage") or 1
+        if ns > s then
+            misses = 0
+            log(string.format("tail grew stage %d -> %d (size %s)", s, ns, tostring(lp:GetAttribute("TailSize"))))
+        else
+            misses += 1
+            if misses >= 2 then break end
+        end
+    end
+end
+
+--=====================================================================
 -- CLAIMS (daily / offline / free beast / index)
 --=====================================================================
 local lastClaims = 0
@@ -849,6 +882,7 @@ task.spawn(function()
             if ph ~= "day" then
                 state = "night-train"
                 handleEggs()
+                autoGrow()
                 if CFG.autoTrain and lp:GetAttribute("Training") ~= true then
                     if startTrain() then log("night: training started") end
                 end
@@ -924,6 +958,7 @@ task.spawn(function()
                         deposit()
                         handleEggs()
                         collectEssence()
+                        autoGrow()
                         doClaims()
                         doUpgrades()
                     end
@@ -993,5 +1028,6 @@ _G.WIP2 = {
     essence = collectEssence,
     bestTail = checkBestTail,
     ownTails = ownTails,
+    grow = autoGrow,
 }
 log("API ready (_G.WIP2)")
