@@ -34,7 +34,7 @@ local source = [====[--[[
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.114"
+local WIP_VERSION = "0.7.115"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -73,6 +73,9 @@ local CFG = {
     attackInterval = 0.03,    -- minimum pause between Q presses
     attackHold = 0.05,        -- timing verified with the Q test
     attackKey = 0x51, -- Windows virtual-key code for Q
+    partyWorld = 4,   -- fast dungeon start: world index the first-on-pad party leader picks
+                      -- (1 Toy, 2 City, 3 Neon Grid, 4 Rainbow Neon, 5 Ice, 6 Volcano, 7 Electro, 8 Mecha;
+                      -- clamped to the account's "reached"; 0 = leave the default world)
     proximityFailTimeout = 2.5, -- seconds after an activation finishes to call it "blocked"
     proximityMaxAttempts = 2,   -- activations that do not clear a prompt before trying another one
     proximityRetryDelay = 12,   -- seconds before a fully blocked prompt set is retried
@@ -718,6 +721,37 @@ function Fast.hookDungeon()
         end)
     end)
     if not ok2 then Fast.dungeonHooked = false end
+end
+
+-- Dungeon party fast start: standing within 8 studs of DungeonEntrance.PadStone
+-- makes DungeonPartyClient fire DungeonPartyRemote "join". The server answers
+-- {t="party", leader=<uid>, world, reached, max, left, launching, members,
+-- worlds} -- only the first player (the party leader) sees the START button
+-- (FireServer("start")) and can change the world (FireServer("world", n)).
+Fast.party = nil
+Fast.partyHooked = false
+function Fast.hookParty()
+    if Fast.partyHooked then return end
+    local ok, remote = pcall(function()
+        return game:GetService("ReplicatedStorage"):FindFirstChild("DungeonPartyRemote")
+    end)
+    if not ok or not remote then return end
+    Fast.partyHooked = true
+    Fast.partyRemote = remote
+    local ok2 = pcall(function()
+        remote.OnClientEvent:Connect(function(p)
+            if type(p) ~= "table" then return end
+            if p.t == "party" then
+                Fast.party = p
+                Fast.partyAt = os.clock()
+            elseif p.t == "error" then
+                Fast.partyError = tostring(p.text)
+                Fast.partyErrorAt = os.clock()
+                if Fast.log then Fast.log("party", "error: " .. tostring(p.text), 2) end
+            end
+        end)
+    end)
+    if not ok2 then Fast.partyHooked = false end
 end
 
 -- Boss FX payload probe: logs a compact summary of each BossFX / BossFXFast
@@ -4875,6 +4909,33 @@ local function moveToDungeonPad(root, humanoid, pad, dt)
             return
         end
         coordination.dungeonStatus = "Team ready: spreading out on dungeon pad"
+        -- Fast start: the party leader (first player on the pad) picks the
+        -- configured world (CFG.partyWorld, clamped to reached) and presses
+        -- START once the whole roster is in the party -- no 20 s wait.
+        local rosterCount = dungeonRosterRank()
+        local party, remote = Fast.party, Fast.partyRemote
+        if remote and party and type(party.members) == "table" and #party.members > 0 then
+            local nowParty = os.clock()
+            if party.leader == LocalPlayer.UserId and not party.launching then
+                if #party.members < rosterCount then
+                    coordination.dungeonStatus = string.format("Party %d/%d (waiting for team)", #party.members, rosterCount)
+                else
+                    local reached = tonumber(party.reached) or 1
+                    local want = math.clamp(tonumber(CFG.partyWorld) or 0, 0, reached)
+                    if want > 0 and tonumber(party.world) ~= want and nowParty - (Fast.partyWorldAt or 0) >= 0.7 then
+                        Fast.partyWorldAt = nowParty
+                        pcall(function() remote:FireServer("world", want) end)
+                        teamLog("party", string.format("world -> %d (%s) members=%d", want, tostring(party.worlds and party.worlds[want] or "?"), #party.members), 3)
+                    elseif (want == 0 or tonumber(party.world) == want) and nowParty - (Fast.partyStartAt or 0) >= 1.2 then
+                        Fast.partyStartAt = nowParty
+                        pcall(function() remote:FireServer("start") end)
+                        teamLog("party", string.format("start fired world=%s reached=%s members=%d", tostring(party.world), tostring(party.reached), #party.members), 3)
+                    end
+                end
+            else
+                coordination.dungeonStatus = "Waiting for party leader to start"
+            end
+        end
         local remaining = target - root.Position
         if Vector3.new(remaining.X, 0, remaining.Z).Magnitude <= 1 then
             pauseMovement(humanoid, root)
@@ -4890,6 +4951,7 @@ local function moveToDungeonPad(root, humanoid, pad, dt)
 end
 
 local function step(dt)
+    if not Fast.partyHooked then Fast.hookParty() end
     -- perf probe: sampled frame time over 10 s windows (see the perf log tag)
     Fast.frames = Fast.frames + 1
     Fast.accum = Fast.accum + dt
