@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.111"
+local WIP_VERSION = "0.7.112"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -6314,6 +6314,112 @@ end
 -- Mainland PvP + animal-selection probe (run in the main place): safe-zone
 -- part, SafeZoneCheck / ClanRules modules, player attributes, PvP/animal
 -- related scripts, remotes and GUI names.
+
+-- Mainland dungeon-start probe: how does the game start a dungeon run? Lists the
+-- DungeonEntrance subtree (parts / prompts / detectors, attributes), every
+-- ProximityPrompt and ClickDetector in Workspace, the PlayerGui buttons whose
+-- name or text mentions dungeon/start/play/enter (plus all ScreenGui names and
+-- the first text buttons), and ReplicatedStorage / Workspace dungeon remotes.
+-- Runs on EVERY account while it is in the main place (5712833750) and posts
+-- the findings to /logs under tag "dstartprobe".
+function Fast.probeDungeonStart()
+    if game.PlaceId ~= 5712833750 then return end
+    if Fast.dstartProbeDone then return end
+    Fast.dstartProbeDone = true
+    local out = {}
+    local function add(t) out[#out + 1] = tostring(t) end
+    local function attrs(inst)
+        local o = {}
+        local ok, a = pcall(function() return inst:GetAttributes() end)
+        if ok and type(a) == "table" then
+            for k, v in pairs(a) do o[#o + 1] = tostring(k) .. "=" .. tostring(v) end
+        end
+        table.sort(o)
+        return table.concat(o, " ")
+    end
+    add("== dstart probe v" .. WIP_VERSION .. " " .. LocalPlayer.Name .. " place=" .. tostring(game.PlaceId) .. " job=" .. tostring(game.JobId))
+    local de = Workspace:FindFirstChild("DungeonEntrance")
+    add("DungeonEntrance=" .. tostring(de ~= nil) .. (de and (" children=" .. tostring(#de:GetChildren()) .. " attrs={" .. attrs(de) .. "}") or ""))
+    if de then
+        for _, d in ipairs(de:GetDescendants()) do
+            local extra = ""
+            if d:IsA("BasePart") then
+                extra = string.format(" size=(%.1f,%.1f,%.1f) pos=(%.0f,%.0f,%.0f)", d.Size.X, d.Size.Y, d.Size.Z, d.Position.X, d.Position.Y, d.Position.Z)
+            elseif d:IsA("ProximityPrompt") then
+                extra = string.format(" action=%q object=%q enabled=%s hold=%.2f dist=%.0f", tostring(d.ActionText), tostring(d.ObjectText), tostring(d.Enabled), d.HoldDuration or -1, d.MaxActivationDistance or -1)
+            elseif d:IsA("ClickDetector") then
+                extra = string.format(" dist=%.0f", d.MaxActivationDistance or -1)
+            end
+            add("  DE " .. d:GetFullName() .. " [" .. d.ClassName .. "]" .. extra .. " attrs={" .. attrs(d) .. "}")
+        end
+    end
+    for _, d in ipairs(Workspace:GetDescendants()) do
+        if d:IsA("ProximityPrompt") then
+            add(string.format("prompt %s parent=%s action=%q object=%q enabled=%s hold=%.2f dist=%.0f", d:GetFullName(), d.Parent.Name, tostring(d.ActionText), tostring(d.ObjectText), tostring(d.Enabled), d.HoldDuration or -1, d.MaxActivationDistance or -1))
+        elseif d:IsA("ClickDetector") then
+            add("click " .. d:GetFullName() .. " parent=" .. d.Parent.Name .. " dist=" .. tostring(d.MaxActivationDistance))
+        end
+    end
+    local pg = LocalPlayer:FindFirstChild("PlayerGui")
+    if pg then
+        local sg = {}
+        for _, d in ipairs(pg:GetChildren()) do
+            if d:IsA("ScreenGui") then sg[#sg + 1] = d.Name end
+        end
+        table.sort(sg)
+        add("ScreenGuis(" .. #sg .. "): " .. table.concat(sg, ","))
+        local nb = 0
+        for _, d in ipairs(pg:GetDescendants()) do
+            if d:IsA("TextButton") or d:IsA("ImageButton") then
+                local txt = ""
+                pcall(function() txt = tostring(d.Text) end)
+                local key = string.lower(d.Name .. " " .. txt)
+                if key:find("dungeon", 1, true) or key:find("donjon", 1, true) or key:find("start", 1, true) or key:find("enter", 1, true) or key:find("ready", 1, true) then
+                    nb = nb + 1
+                    if nb <= 30 then
+                        add("btn " .. d:GetFullName() .. " [" .. d.ClassName .. "] text=" .. txt:gsub("\n", " ") .. " visible=" .. tostring(d.Visible) .. " attrs={" .. attrs(d) .. "}")
+                    end
+                end
+            end
+        end
+        local ng = 0
+        for _, d in ipairs(pg:GetDescendants()) do
+            local n = string.lower(d.Name)
+            if (n:find("dungeon", 1, true) or n:find("donjon", 1, true)) and not d:IsA("TextButton") then
+                ng = ng + 1
+                if ng <= 25 then add("gui " .. d:GetFullName() .. " [" .. d.ClassName .. "] visible=" .. tostring(d.Visible)) end
+            end
+        end
+        local tb = 0
+        for _, d in ipairs(pg:GetDescendants()) do
+            if d:IsA("TextButton") then
+                local txt = ""
+                pcall(function() txt = tostring(d.Text) end)
+                if txt ~= "" then
+                    tb = tb + 1
+                    if tb <= 40 then add("textbtn " .. d:GetFullName() .. " text=" .. txt:gsub("\n", " "):sub(1, 50) .. " vis=" .. tostring(d.Visible)) end
+                end
+            end
+        end
+    end
+    local rs = game:GetService("ReplicatedStorage")
+    for _, c in ipairs(rs:GetChildren()) do
+        local n = string.lower(c.Name)
+        if n:find("dungeon", 1, true) or n:find("portal", 1, true) or n:find("teleport", 1, true) or n:find("start", 1, true) then
+            local kids = {}
+            for _, k in ipairs(c:GetChildren()) do kids[#kids + 1] = k.Name .. "[" .. k.ClassName .. "]" end
+            add("RS " .. c.Name .. " [" .. c.ClassName .. "] kids=" .. table.concat(kids, ","))
+        end
+    end
+    for _, c in ipairs(Workspace:GetChildren()) do
+        local n = string.lower(c.Name)
+        if n:find("dungeon", 1, true) or n:find("portal", 1, true) then
+            add("WS " .. c.Name .. " [" .. c.ClassName .. "] kids=" .. tostring(#c:GetChildren()))
+        end
+    end
+    sendProbe("dstartprobe", table.concat(out, "\n"))
+end
+
 function Fast.probeMainland()
     local lines = {}
     local function add(s) lines[#lines + 1] = tostring(s) end
@@ -7682,6 +7788,14 @@ task.delay(56, function()
     if lifecycleEnv.WipStop == stopWip and getMyIndex() == 0 then
         local ok, err = pcall(Fast.probeMainland)
         if not ok then teamLog("probe-error", "mainlandprobe: " .. tostring(err)) end
+    end
+end)
+-- Mainland dungeon-start probe: every account that boots in the main place
+-- reports how the game's dungeon start works (pad / prompts / start button).
+task.delay(10, function()
+    if lifecycleEnv.WipStop == stopWip and game.PlaceId == 5712833750 then
+        local ok, err = pcall(Fast.probeDungeonStart)
+        if not ok then teamLog("probe-error", "dstartprobe: " .. tostring(err)) end
     end
 end)
 -- PvP probes (pvp2/clan/clan2/pvp3/skins/pvp4/variants/sprint/animalatk) are
