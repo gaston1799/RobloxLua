@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.113"
+local WIP_VERSION = "0.7.114"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -6338,6 +6338,33 @@ function Fast.probeDungeonStart()
         return table.concat(o, " ")
     end
     add("== dstart probe v" .. WIP_VERSION .. " " .. LocalPlayer.Name .. " place=" .. tostring(game.PlaceId) .. " job=" .. tostring(game.JobId))
+    -- DungeonPartyGui (the START button): full descendant list + decompiled
+    -- scripts so we can see exactly what pressing START fires.
+    local pgx = LocalPlayer:FindFirstChild("PlayerGui")
+    if pgx then
+        for _, gname in ipairs({ "DungeonPartyGui", "DungeonRejoinGui" }) do
+            local g = pgx:FindFirstChild(gname)
+            add(gname .. "=" .. tostring(g ~= nil))
+            if g then
+                for _, d in ipairs(g:GetDescendants()) do
+                    local nm = ""
+                    pcall(function() nm = tostring(d:GetFullName()):gsub(LocalPlayer.Name, "ME") end)
+                    local tx = ""
+                    pcall(function() tx = tostring(d.Text or "") end)
+                    add("  " .. gname .. " " .. nm .. " [" .. d.ClassName .. "] text=" .. tx:gsub("\n", " "):sub(1, 40))
+                    if d:IsA("LocalScript") or d:IsA("Script") or d:IsA("ModuleScript") then
+                        local okD, src = pcall(function() return decompile(d) end)
+                        if okD and type(src) == "string" then
+                            add(gname .. " SRC " .. d.Name .. " len=" .. #src)
+                            add(src:sub(1, 9000))
+                        else
+                            add(gname .. " SRC fail " .. d.Name .. ": " .. tostring(src))
+                        end
+                    end
+                end
+            end
+        end
+    end
     local de = Workspace:FindFirstChild("DungeonEntrance")
     add("DungeonEntrance=" .. tostring(de ~= nil) .. (de and (" children=" .. tostring(#de:GetChildren()) .. " attrs={" .. attrs(de) .. "}") or ""))
     if de then
