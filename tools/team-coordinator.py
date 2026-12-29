@@ -262,7 +262,17 @@ class Handler(BaseHTTPRequestHandler):
                         for target, position in observations.items():
                             if target not in roster["members"] or not isinstance(position, list) or len(position) != 3 or any(type(x) not in (int, float) or not math.isfinite(x) or abs(x) > 1e7 for x in position):
                                 raise ValueError("invalid observed position")
-                    presence[uid] = {"place": place, "job": job, "ready": ready, "at": time.monotonic(), "debug": debug, "observations": observations}
+                    # Optional join target: the server the leader wants followers to enter.
+                    # Followers try it first and fall back to the leader's current job.
+                    target = data.get("target")
+                    if target is not None:
+                        if uid != roster["leader"]:
+                            raise ValueError("only the leader may set a join target")
+                        tplace, tjob = (target.get("place"), target.get("job")) if isinstance(target, dict) else (None, None)
+                        if type(tplace) is not int or tplace <= 0 or not isinstance(tjob, str) or not 1 <= len(tjob) <= 100:
+                            raise ValueError("invalid join target")
+                        target = {"place": tplace, "job": tjob}
+                    presence[uid] = {"place": place, "job": job, "ready": ready, "at": time.monotonic(), "debug": debug, "observations": observations, "target": target}
                 else:
                     return self.reply(404, {"error": "not found"})
             self.reply(200, {"ok": True})

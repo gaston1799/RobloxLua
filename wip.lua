@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.121"
+local WIP_VERSION = "0.7.122"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -1327,9 +1327,46 @@ local function reportTeleportFailure(result, message)
     warn("[WIP team] Join failed: " .. tostring(result) .. " " .. tostring(message))
 end
 
+-- Join the leader: try the job the leader posted as its heartbeat `target` first; if that
+-- teleport errors (now, or later via TeleportInitFailed) fall back to the leader's current job.
+local function followLeader(leader)
+    coordination.joinRetryNow = nil
+    local tgt = leader.target
+    coordination.failedTargets = coordination.failedTargets or {}
+    local ok, err = false, "no target"
+    if type(tgt) == "table" and type(tgt.job) == "string" and tgt.job ~= game.JobId
+        and not coordination.failedTargets[tgt.job] then
+        coordination.attemptedPrivate = nil
+        coordination.attemptedJob = tgt.job
+        coordination.tryingTarget = tgt.job
+        coordination.joinStatus = "Joining leader's target server"
+        ok, err = pcall(function() TeleportService:TeleportToPlaceInstance(tgt.place or leader.place, tgt.job, LocalPlayer) end)
+        if not ok then
+            coordination.failedTargets[tgt.job] = os.clock()
+            coordination.tryingTarget = nil
+        end
+    end
+    if not ok then
+        coordination.attemptedPrivate = nil
+        coordination.attemptedJob = leader.job
+        if err ~= "no target" then coordination.joinStatus = "Target failed; joining leader's current server" end
+        ok, err = pcall(function() TeleportService:TeleportToPlaceInstance(leader.place, leader.job, LocalPlayer) end)
+    end
+    return ok, err
+end
+
 local function startCoordination()
     track(TeleportService.TeleportInitFailed:Connect(function(player, result, message)
         if teamEnv.WipCoordinationGeneration == coordinationGeneration and player == LocalPlayer then
+            if coordination.tryingTarget then
+                -- the leader's target refused us: remember it and retry at once on the leader's job
+                coordination.failedTargets = coordination.failedTargets or {}
+                coordination.failedTargets[coordination.tryingTarget] = os.clock()
+                coordination.tryingTarget = nil
+                coordination.joinRetryNow = true
+                coordination.joinStatus = "Target server refused; falling back to leader's server"
+                return
+            end
             reportTeleportFailure(result, message)
         end
     end))
@@ -1390,6 +1427,10 @@ local function startCoordination()
                                 privateTest = privateTestEnabled, launchPrivate = coordination.launchPrivate,
                                 inDungeon = not lobby },
                             observations = next(observations) and observations or nil,
+                            -- leader only: the server followers should enter first
+                            target = (LocalPlayer.UserId == remoteLeader and type(coordination.routeJob) == "string"
+                                and coordination.routeJob ~= game.JobId)
+                                and { place = game.PlaceId, job = coordination.routeJob } or nil,
                         })
                         local present = true
                         for id in pairs(received) do
@@ -1419,12 +1460,10 @@ local function startCoordination()
                             -- instead of waiting in the lobby forever.
                             coordination.routeJob = leader.job
                             coordination.routeStatus = "Following leader into the dungeon"
-                            if os.clock() - lastJoinAttempt >= 30 then
+                            if os.clock() - lastJoinAttempt >= 30 or coordination.joinRetryNow then
                                 lastJoinAttempt = os.clock()
                                 coordination.joinStatus = "Joining leader's dungeon"
-                                local okJ, joinErr = pcall(function()
-                                    TeleportService:TeleportToPlaceInstance(leader.place, leader.job, LocalPlayer)
-                                end)
+                                local okJ, joinErr = followLeader(leader)
                                 if not okJ then
                                     coordination.joinStatus = "Join failed: " .. tostring(joinErr)
                                     reportTeleportFailure("Error", joinErr)
@@ -1649,14 +1688,12 @@ local function startCoordination()
                                 if leader.place ~= game.PlaceId or leader.job ~= game.JobId then
                                     coordination.leaveDungeon = true
                                     coordination.routeStatus = "Leader is not in the dungeon; rejoining leader"
-                                    if leader.ready and os.clock() - lastJoinAttempt >= 30 then
+                                    if leader.ready and (os.clock() - lastJoinAttempt >= 30 or coordination.joinRetryNow) then
                                         lastJoinAttempt = os.clock()
                                         coordination.attemptedPrivate = nil
                                         coordination.attemptedJob = leader.job
                                         coordination.joinStatus = "Joining leader after leaving the dungeon"
-                                        local ok, joinErr = pcall(function()
-                                            TeleportService:TeleportToPlaceInstance(leader.place, leader.job, LocalPlayer)
-                                        end)
+                                        local ok, joinErr = followLeader(leader)
                                         if not ok then
                                             coordination.joinStatus = "Join failed: " .. tostring(joinErr)
                                             reportTeleportFailure("Error", joinErr)

@@ -79,6 +79,17 @@ class TeamTest(unittest.TestCase):
         self.assertFalse(self.request('/state')[1]['all_present'])
         self.assertNotIn('1', self.request('/state')[1]['presence'])
 
+    def test_leader_heartbeat_carries_join_target(self):
+        self.assertEqual(self.request('/roster', {"leader": "1", "members": {"1": 0, "2": 1}})[0], 200)
+        base = {"place": 123, "job": "cur", "ready": True}
+        tgt = {"place": 123, "job": "target-job"}
+        self.assertEqual(self.request('/heartbeat', {**base, "user_id": "2", "target": tgt})[0], 400)
+        self.assertEqual(self.request('/heartbeat', {**base, "user_id": "1", "target": {"place": 0, "job": "x"}})[0], 400)
+        self.assertEqual(self.request('/heartbeat', {**base, "user_id": "1", "target": tgt})[0], 200)
+        self.assertEqual(self.request('/state')[1]['leader_location']['target'], tgt)
+        self.assertEqual(self.request('/heartbeat', {**base, "user_id": "1"})[0], 200)
+        self.assertIsNone(self.request('/state')[1]['leader_location']['target'])
+
     def test_private_server_intersection_requires_complete_fresh_roster(self):
         self.assertEqual(self.request('/roster', {"leader": "1", "members": {"1": 0, "2": 1}})[0], 200)
         def submit(uid, servers, complete=True, place=123):
