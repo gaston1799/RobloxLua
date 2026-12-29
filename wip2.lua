@@ -1,7 +1,7 @@
 --=====================================================================
 --  WIP2  |  Grow Tails! automation  |  v0.2.0
 --=====================================================================
-local WIP2_VERSION = "0.20.2"
+local WIP2_VERSION = "0.21.0"
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -83,6 +83,12 @@ local CFG = {
     autoEggs = true,           -- hold / place / hatch eggs after a deposit
     autoGrowTail = true,       -- grow the tail at the bed
     autoEssence = true,        -- collect essence crystals after a deposit
+    labels = true,             -- overlay on every beast: real species, rarity, $/s, odds, NEW marker
+    preferNew = true,          -- hunt species you do not own yet first (fills the Index)
+    indexHunt = true,          -- periodic trips through lower zones that still hide unowned species
+    indexEveryMin = 30,        -- minutes of normal hunting between index trips
+    indexZoneMin = 3,          -- minutes spent in each zone on a trip
+    newBonus = 60000,          -- target score bonus for a confirmed unowned species (one rarity step = 10000)
     autoQuests = true,         -- walk to the Quest Board to claim finished daily quests
     autoClaims = true,         -- daily / gift / index claims
     autoUpgrades = true,       -- buy upgrades in order
@@ -177,6 +183,17 @@ end
 -- BEAST TRACKER
 --=====================================================================
 local tracked = {}
+local ownedSp, newSp = {}, {}      -- species ids: confirmed owned / confirmed NOT owned (read from the game's own beast tags)
+local ownedDirty = false
+local function markOwned(sp)
+    if sp and not ownedSp[sp] then ownedSp[sp] = true; newSp[sp] = nil; ownedDirty = true end
+end
+local function newBonus(b)
+    if CFG.preferNew == false or not b or not b.sp then return 0 end
+    if ownedSp[b.sp] then return 0 end
+    if newSp[b.sp] then return CFG.newBonus or 60000 end
+    return 1500   -- not seen up close yet: slight lean
+end
 
 local function ensureBeast(id)
     local b = tracked[id]
@@ -278,6 +295,7 @@ onClient("BeastEvent", function(kind, p)
         if b then b.capBy = tonumber(p.by); b.capAt = os.clock() end
         if tonumber(p.by) == lp.UserId then
             log("capture me", id, "ok=" .. tostring(p.ok), "pct=" .. tostring(p.pct))
+            if p.ok == true and b then markOwned(b.sp) end
         end
     elseif kind == "escape" then
         local b = tracked[id]
@@ -851,7 +869,7 @@ local function pickTarget(zone, preferId)
                 and not (b.escAt and (now - b.escAt) < 2.0)
             then
                 local d = math.sqrt(d2)
-                local focusScore = speciesRankOf(b.sp) * 10000 + (b.a and 2500 or 0) + (b.mu and 1200 or 0) - d
+                local focusScore = speciesRankOf(b.sp) * 10000 + newBonus(b) + (b.a and 2500 or 0) + (b.mu and 1200 or 0) - d
                 -- stay on the focus unless a better (higher rarity) beast is in range
                 local better = nil
                 for oid, ob in pairs(tracked) do
@@ -862,7 +880,7 @@ local function pickTarget(zone, preferId)
                             and not (ob.capBy and ob.capBy ~= lp.UserId and (now - (ob.capAt or 0)) < 1.6)
                             and not (ob.escAt and (now - ob.escAt) < 2.0)
                         then
-                            local oscore = speciesRankOf(ob.sp) * 10000 + (ob.a and 2500 or 0) + (ob.mu and 1200 or 0) - math.sqrt(od2)
+                            local oscore = speciesRankOf(ob.sp) * 10000 + newBonus(ob) + (ob.a and 2500 or 0) + (ob.mu and 1200 or 0) - math.sqrt(od2)
                             if oscore > focusScore + 200 and (not better or oscore > better) then
                                 better = oscore
                             end
@@ -890,7 +908,7 @@ local function pickTarget(zone, preferId)
             then
                 local d = math.sqrt(d2)
                 -- target the best beast in range: rarity first, then alpha / mutation, then distance
-                local score = speciesRankOf(b.sp) * 10000 + (b.a and 2500 or 0) + (b.mu and 1200 or 0) - d
+                local score = speciesRankOf(b.sp) * 10000 + newBonus(b) + (b.a and 2500 or 0) + (b.mu and 1200 or 0) - d
                 if not bestScore or score > bestScore then
                     bestScore, bestD, best, bestId = score, d2, b, id
                 end
@@ -1589,6 +1607,10 @@ local function handleEggs()
             return
         end
     end
+    -- the nest holds one egg: wait while another is still incubating
+    for _, e in ipairs(eggs) do
+        if e.h > now then return end
+    end
     -- put a bagged egg on the nest
     for _, e in ipairs(eggs) do
         if e.h == 0 then
@@ -1920,6 +1942,200 @@ local function sellNewCatches(force)
 end
 
 
+--=====================================================================
+-- INDEX: label every beast, prefer species you do not own, visit zones that still hide unowned ones
+--=====================================================================
+local OWNED_FILE = "wip2-owned-" .. tostring(lp.UserId) .. ".json"
+local HttpS = game:GetService("HttpService")
+pcall(function()
+    if type(isfile) == "function" and isfile(OWNED_FILE) then
+        for _, id in ipairs(HttpS:JSONDecode(readfile(OWNED_FILE))) do ownedSp[tonumber(id)] = true end
+    end
+end)
+local zoneSpecies = {}      -- zone -> list of huntable species ids (spawnPct > 0)
+local function buildZoneSpecies()
+    if next(zoneSpecies) or not (Beasts and Beasts.list) then return end
+    for id, e in pairs(Beasts.list) do
+        local z = e.biome
+        if type(z) == "number" and z >= 1 and (e.spawnPct or 0) > 0 then
+            zoneSpecies[z] = zoneSpecies[z] or {}
+            table.insert(zoneSpecies[z], id)
+        end
+    end
+end
+local function unknownIn(z)
+    buildZoneSpecies()
+    local n = 0
+    for _, id in ipairs(zoneSpecies[z] or {}) do if not ownedSp[id] then n += 1 end end
+    return n
+end
+
+-- seed the owned set from everything we hold, and save it
+task.spawn(function()
+    local lastSave = os.clock()
+    while alive() do
+        pcall(function()
+            local pm = plotModel()
+            if pm then
+                for i = 1, 10 do
+                    local d = pm:GetAttribute("P" .. i)
+                    local sp = type(d) == "string" and tonumber(string.match(d, "^(%d+)"))
+                    if sp then markOwned(sp) end
+                end
+            end
+            for _, info in pairs(petInfo) do if info.rec then markOwned(info.rec.s) end end
+            for _, sn in pairs(penSnap) do markOwned(sn.sp) end
+            local ui = scanStashUI()
+            if Beasts and Beasts.list then
+                local byName = {}
+                for id, e in pairs(Beasts.list) do byName[e.name] = id end
+                for _, e in ipairs(ui or {}) do if byName[e.name] then markOwned(byName[e.name]) end end
+            end
+        end)
+        if ownedDirty and os.clock() - lastSave > 20 and type(writefile) == "function" then
+            ownedDirty = false
+            lastSave = os.clock()
+            local list = {}
+            for id in pairs(ownedSp) do list[#list + 1] = id end
+            pcall(function() writefile(OWNED_FILE, HttpS:JSONEncode(list)) end)
+        end
+        task.wait(10)
+    end
+end)
+
+-- read the game's own tags (NEW! / ??? = species not in your Index) and add our own label on every beast
+local function rarityHex(r)
+    local c = Beasts.rarityColor and Beasts.rarityColor[r]
+    if not c then return "#FFFFFF" end
+    return string.format("#%02X%02X%02X", c[1], c[2], c[3])
+end
+local function sweepBeasts()
+    local folder = workspace:FindFirstChild("ClientBeasts")
+    if not folder then return end
+    local wsOk = true
+    pcall(function()
+        local ws = require(lp.PlayerScripts.Client.Fx.WildSilhouette)
+        if ws and ws.enabled and ws.enabled() ~= true then wsOk = false end
+    end)
+    for _, model in ipairs(folder:GetChildren()) do
+        if model:IsA("Model") then
+            local tag = model:FindFirstChild("BeastTag", true)
+            local part = tag and tag.Parent
+            if part and part:IsA("BasePart") then
+                local pos = part.Position
+                local bestB, bestD = nil, 30 * 30
+                for _, b in pairs(tracked) do
+                    if b.x and b.sp then
+                        local dx, dz = b.x - pos.X, b.z - pos.Z
+                        local d = dx * dx + dz * dz
+                        if d < bestD then bestD, bestB = d, b end
+                    end
+                end
+                local nameL, newL = tag:FindFirstChild("Name"), tag:FindFirstChild("New")
+                local isNew = (newL and newL.Visible == true) or (nameL and string.find(nameL.Text, "NEW", 1, true) ~= nil)
+                if bestB and wsOk then
+                    if isNew then
+                        if not ownedSp[bestB.sp] then newSp[bestB.sp] = true end
+                    elseif nameL and nameL.Text ~= "???" then
+                        markOwned(bestB.sp)
+                    end
+                end
+                local gui = part:FindFirstChild("WIP2Tag")
+                if CFG.labels == false then
+                    if gui then gui:Destroy() end
+                else
+                    if not gui then
+                        gui = Instance.new("BillboardGui")
+                        gui.Name = "WIP2Tag"
+                        gui.Size = UDim2.fromOffset(300, 46)
+                        gui.StudsOffsetWorldSpace = Vector3.new(0, 8, 0)
+                        gui.AlwaysOnTop = true
+                        gui.MaxDistance = 2500
+                        gui.LightInfluence = 0
+                        local tl = Instance.new("TextLabel")
+                        tl.Name = "T"
+                        tl.BackgroundTransparency = 1
+                        tl.Size = UDim2.fromScale(1, 1)
+                        tl.RichText = true
+                        tl.Font = Enum.Font.GothamBold
+                        tl.TextSize = 14
+                        tl.TextColor3 = Color3.new(1, 1, 1)
+                        tl.TextStrokeTransparency = 0.2
+                        tl.Parent = gui
+                        gui.Parent = part
+                    end
+                    local e = bestB and Beasts.list[bestB.sp]
+                    local nm = e and e.name or (nameL and nameL.Text) or "?"
+                    local rar = e and e.rarity or (string.match(model.Name, "^Mystery_(%a+)") or "")
+                    local sp2 = tag:FindFirstChild("Speed")
+                    local od = tag:FindFirstChild("Income")
+                    local line1 = (isNew and '<font color="#FFD63C">NEW  </font>' or "") .. nm
+                        .. (rar ~= "" and ('  <font color="' .. rarityHex(rar) .. '">' .. rar .. "</font>") or "")
+                    local extra = {}
+                    if bestB and bestB.a then extra[#extra + 1] = "ALPHA" end
+                    if bestB and type(bestB.mu) == "string" then extra[#extra + 1] = bestB.mu end
+                    if bestB and type(bestB.m) == "number" then extra[#extra + 1] = string.format("x%.2f", bestB.m) end
+                    local line2 = table.concat({ sp2 and sp2.Text or "", od and od.Text ~= "" and od.Text or "", table.concat(extra, " ") }, "   ")
+                    local tl = gui:FindFirstChild("T")
+                    if tl then tl.Text = line1 .. "\n" .. line2 end
+                end
+            end
+        end
+    end
+end
+-- clear labels left behind by an older copy of the script
+pcall(function()
+    local f = workspace:FindFirstChild("ClientBeasts")
+    if f then for _, d in ipairs(f:GetDescendants()) do if d.Name == "WIP2Tag" then d:Destroy() end end end
+end)
+task.spawn(function()
+    while alive() do
+        pcall(sweepBeasts)
+        task.wait(0.5)
+    end
+    pcall(function()
+        local f = workspace:FindFirstChild("ClientBeasts")
+        if f then for _, d in ipairs(f:GetDescendants()) do if d.Name == "WIP2Tag" then d:Destroy() end end end
+    end)
+end)
+
+-- index trips: every indexEveryMin minutes visit each zone (below the best one) that still hides unowned species
+local idxTrip, idxNextAt = nil, os.clock() + 120
+local function indexTripZone(maxZone)
+    if CFG.indexHunt == false or CFG.preferNew == false then idxTrip = nil; return nil end
+    local now = os.clock()
+    if not idxTrip then
+        if now < idxNextAt then return nil end
+        local zs = {}
+        for z = 1, maxZone - 1 do if unknownIn(z) > 0 then zs[#zs + 1] = z end end
+        idxNextAt = now + (CFG.indexEveryMin or 30) * 60
+        if #zs == 0 then return nil end
+        idxTrip = { zones = zs, i = 1, untilT = now + (CFG.indexZoneMin or 3) * 60 }
+        log("index trip: zones " .. table.concat(zs, ",") .. " still hide unowned species")
+    end
+    while idxTrip and (now >= idxTrip.untilT or unknownIn(idxTrip.zones[idxTrip.i]) == 0) do
+        idxTrip.i += 1
+        idxTrip.untilT = now + (CFG.indexZoneMin or 3) * 60
+        if idxTrip.i > #idxTrip.zones then
+            idxTrip = nil
+            idxNextAt = now + (CFG.indexEveryMin or 30) * 60
+            log("index trip done, back to zone " .. tostring(maxZone))
+            return nil
+        end
+    end
+    return idxTrip and idxTrip.zones[idxTrip.i]
+end
+task.spawn(function()
+    while alive() do
+        task.wait(300)
+        local parts, own = {}, 0
+        for _ in pairs(ownedSp) do own += 1 end
+        for z = 1, 13 do local u = unknownIn(z) if u > 0 then parts[#parts + 1] = z .. ":" .. u end end
+        log(string.format("index: %d species confirmed owned; unknown huntable per zone %s", own, table.concat(parts, " ")))
+    end
+end)
+
+
 -- DAILY QUESTS: the server only takes DailyClaim near the Quest Board in the hub, so walk there when a quest is done
 local QUEST_X, QUEST_Z = -116, -118
 local lastQuestTry = 0
@@ -2077,6 +2293,10 @@ task.spawn(function()
             end
             if CFG.chaseSpecials == false then specialZone = nil end
             local zone = specialZone or maxZone
+            if not specialZone then
+                local iz = indexTripZone(maxZone)
+                if iz then zone = iz end
+            end
             if specialZone and zone ~= state:match("hunt%-zone(%d+)") then
                 log("diverting to zone " .. tostring(specialZone) .. " for a special spawn")
             end
@@ -2338,6 +2558,7 @@ local HttpService = game:GetService("HttpService")
 local SAVE_KEYS = {
     "autoHunt", "autoTrain", "trainTillNext", "chaseSpecials", "useHubHop", "autoRace", "useAbility",
     "autoFuse", "autoEggs", "autoGrowTail", "autoEssence", "autoClaims", "autoQuests", "autoUpgrades", "autoTailEquip",
+    "labels", "preferNew", "indexHunt", "indexEveryMin", "indexZoneMin",
     "antiKickIdle", "antiKickInput", "autoSell", "sellDryRun", "sellNewCatches", "sellKeepFirst", "sellNewMaxRank", "sellNewFrac", "sellNewMin", "sellFrac", "sellTopN", "sellMaxRank", "sellStartAt", "sellTargetAt", "pouncePct", "trainNearFrac", "zoneCap", "fuseStartAt", "fuseStopAt",
 }
 local function saveSettings()
@@ -2348,6 +2569,13 @@ local function saveSettings()
 end
 
 local SECTIONS = {
+    { "Index", {
+        { "t", "labels", "Label beasts (ESP)" },
+        { "t", "preferNew", "Prefer unowned species" },
+        { "t", "indexHunt", "Index trips (visit zones)" },
+        { "n", "indexEveryMin", "Trip every (min)", 5, 120, 5, "%d" },
+        { "n", "indexZoneMin", "Minutes per zone", 1, 20, 1, "%d" },
+    } },
     { "Hunting", {
         { "t", "autoHunt", "Auto hunt" },
         { "t", "chaseSpecials", "Chase special spawns" },
@@ -2676,6 +2904,7 @@ _G.WIP2 = {
     navTo = navTo,
     autoFuse = autoFuse,
     sellPlan = planSell,
+    indexInfo = function() local o=0 for _ in pairs(ownedSp) do o+=1 end local z={} for i=1,13 do z[i]=unknownIn(i) end return o, z, newSp end,
     sellNew = sellNewCatches,
     dbg = function() return petInfo, stashSet, BeastsCfg end,
     penStats = penStats,
