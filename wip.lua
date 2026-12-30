@@ -33,7 +33,7 @@
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.124"
+local WIP_VERSION = "0.7.125"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -183,6 +183,64 @@ local function applyScreenScale(guiObject)
     local scale = Instance.new("UIScale")
     scale.Scale = math.clamp(height / 900, 0.45, 1)
     scale.Parent = guiObject
+end
+
+-- Numbers the dashboard graphs: sent with every heartbeat (cheap) and never allowed to break it.
+function CFG.collectStats()
+    local ok, result = pcall(function()
+        local out = {}
+        local other = LocalPlayer:FindFirstChild("otherstats")
+        local function num(name)
+            local v = other and other:FindFirstChild(name)
+            return v and tonumber(v.Value) or nil
+        end
+        out.exp, out.coin, out.kill, out.attack = num("ExpBar"), num("Coin"), num("Kill"), num("Attack")
+        local gui = LocalPlayer:FindFirstChild("PlayerGui")
+        local bar = gui and gui:FindFirstChild("LevelBar")
+        local label = bar and bar:FindFirstChild("Experience")
+        local maxText = label and label.Text and label.Text:match("/%s*([%d,]+)")
+        out.expMax = maxText and tonumber((maxText:gsub(",", ""))) or nil
+        return out
+    end)
+    return ok and result or nil
+end
+
+-- Slow-changing account details, sent about once a minute.
+function CFG.collectProfile()
+    local ok, result = pcall(function()
+        local out = { name = LocalPlayer.Name, display = LocalPlayer.DisplayName, accountAge = LocalPlayer.AccountAge }
+        local function attr(key) return LocalPlayer:GetAttribute(key) end
+        out.pet, out.petShards, out.skill = attr("Pet"), attr("PetShards"), attr("EquippedSkill")
+        out.clanRole, out.clanPvp = attr("ClanRole"), attr("ClanPvP")
+        local wings = attr("OwnedWings")
+        if type(wings) == "string" then
+            out.wingsList = wings
+            local count = 0
+            for _ in wings:gmatch("[^,]+") do count = count + 1 end
+            out.wings = count
+        end
+        local clan = LocalPlayer:FindFirstChild("Clan")
+        out.clan = clan and clan.Value or nil
+        local other = LocalPlayer:FindFirstChild("otherstats")
+        local skins = other and other:FindFirstChild("SkinList")
+        if skins and type(skins.Value) == "string" then
+            local count = 0
+            for _ in skins.Value:gmatch("[^,]+") do count = count + 1 end
+            out.skins = count
+        end
+        for _, folderName in ipairs({ "skinStats", "skinStats2" }) do
+            local folder = LocalPlayer:FindFirstChild(folderName)
+            if folder then
+                local owned = 0
+                for _, v in ipairs(folder:GetChildren()) do if v:IsA("BoolValue") and v.Value then owned = owned + 1 end end
+                out[folderName] = owned
+            end
+        end
+        local roleplay = LocalPlayer:FindFirstChild("leaderstats") and LocalPlayer.leaderstats:FindFirstChild("Roleplay")
+        out.roleplay = roleplay and tostring(roleplay.Value):gsub("%s+", " ") or nil
+        return out
+    end)
+    return ok and result or nil
 end
 
 -- ===== HELPERS =====
@@ -1441,7 +1499,10 @@ local function startCoordination()
                         local hatchReady = not (game.PlaceId == 5712833750 and Fast.hatchPending ~= false)
                         local myLevelValue = LocalPlayer:FindFirstChild("leaderstats") and LocalPlayer.leaderstats:FindFirstChild("Level")
                         local myLevel = myLevelValue and tonumber(myLevelValue.Value) or nil
+                        coordination.beatCount = (coordination.beatCount or 0) + 1
                         local heartbeat, hbErr = teamRequest("POST", "/heartbeat", {
+                            stats = CFG.collectStats(),
+                            profile = (coordination.beatCount % 20 == 1) and CFG.collectProfile() or nil,
                             user_id = tostring(LocalPlayer.UserId), place = game.PlaceId, job = game.JobId, ready = (not not loaded) and hatchReady,
                             level = (myLevel and myLevel >= 1 and myLevel <= 10000000) and math.floor(myLevel) or nil,
                             debug = { bot = botEnabled, follow = followEnabled, phase = coordination.phase or "starting",
