@@ -34,7 +34,7 @@ local source = [====[--[[
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.123"
+local WIP_VERSION = "0.7.124"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -134,8 +134,8 @@ local stopWip
 local botEnabled = true     -- master toggle
 local followEnabled = true  -- follow human players when idle
 local aimClickEnabled = true -- toggle mouse-click-on-enemy
-local autoDungeonEnabled = false
-local usePublicEnabled = false
+local autoDungeonEnabled = true   -- defaults: auto dungeon, public servers, skill cast and auto update all ON
+local usePublicEnabled = true
 local publicFallbackJob = nil
 local publicDeniedServer = nil
 local privateTestEnabled = false
@@ -1564,6 +1564,12 @@ local function startCoordination()
                                     if LocalPlayer.UserId == remoteLeader and not coordination.publicJob
                                         and (not coordination.nextPublicCheck or os.clock() >= coordination.nextPublicCheck) then
                                         coordination.nextPublicCheck = os.clock() + 30
+                                        -- pairing: servers another team's leader is in or has requested are off limits
+                                        local takenJobs = {}
+                                        local claimInfo = teamRequest("GET", "/claims?user=" .. tostring(LocalPlayer.UserId))
+                                        if type(claimInfo) == "table" and type(claimInfo.taken) == "table" then
+                                            for _, takenJob in ipairs(claimInfo.taken) do takenJobs[takenJob] = true end
+                                        end
                                         -- Stay in the server the leader is already in unless it is a shared
                                         -- private server: moving the team to another public server can fail
                                         -- (full / gone) and leaves everyone paused there. Followers join the
@@ -1577,7 +1583,7 @@ local function startCoordination()
                                                 end
                                             end
                                         end
-                                        if game.JobId ~= "" and not currentIsPrivate and (roomNow == nil or roomNow >= needRoom) then
+                                        if game.JobId ~= "" and not currentIsPrivate and not takenJobs[game.JobId] and (roomNow == nil or roomNow >= needRoom) then
                                             coordination.publicJob = game.JobId
                                             coordination.publicListStatus = "Using current public server"
                                         else
@@ -1609,7 +1615,7 @@ local function startCoordination()
                                                     for _, server in ipairs(response.data or {}) do
                                                         if type(server.id) == "string" and type(server.playing) == "number" and type(server.maxPlayers) == "number"
                                                             and server.maxPlayers - server.playing >= count
-                                                            and not coordination.failedPublicJobs[server.id] then
+                                                            and not coordination.failedPublicJobs[server.id] and not takenJobs[server.id] then
                                                             local fps = tonumber(server.fps) or 60
                                                             local ping = tonumber(server.ping) or 0
                                                             local healthy = fps >= 20 and ping <= 400
@@ -1632,6 +1638,19 @@ local function startCoordination()
                                                     end
                                                 end
                                             end
+                                        end
+                                    end
+                                    if LocalPlayer.UserId == remoteLeader and coordination.publicJob
+                                        and (coordination.claimedJob ~= coordination.publicJob or os.clock() - (coordination.claimedAt or 0) > 40) then
+                                        -- claim (and keep refreshing) the chosen server; the coordinator refuses one another team holds
+                                        local claim = teamRequest("POST", "/claim", { user_id = tostring(LocalPlayer.UserId), job = coordination.publicJob })
+                                        if type(claim) == "table" and claim.ok == true then
+                                            coordination.claimedJob, coordination.claimedAt = coordination.publicJob, os.clock()
+                                        elseif type(claim) == "table" then
+                                            coordination.publicJob, coordination.claimedJob = nil, nil
+                                            publicFallbackJob = nil
+                                            coordination.nextPublicCheck = os.clock() + 3
+                                            coordination.publicListStatus = "Server taken by another team; picking another"
                                         end
                                     end
                                     if LocalPlayer.UserId == remoteLeader then
