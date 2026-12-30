@@ -34,7 +34,7 @@ local source = [====[--[[
 
 -- Shown in the status bar and Team panel so you can see which build is running.
 -- Bump this on every published change to wip.lua.
-local WIP_VERSION = "0.7.122"
+local WIP_VERSION = "0.7.123"
 
 -- ===== CONFIG =====
 local CFG = {
@@ -175,6 +175,15 @@ local function saveSettings()
         }))
     end)
     if not ok then warn("[WIP] Could not save settings: " .. tostring(err)) end
+end
+
+-- Phones have ~540px of height: shrink the fixed-pixel panels so they do not cover the skill buttons.
+local function applyScreenScale(guiObject)
+    local cam = game:GetService("Workspace").CurrentCamera
+    local height = cam and cam.ViewportSize.Y or 1080
+    local scale = Instance.new("UIScale")
+    scale.Scale = math.clamp(height / 900, 0.45, 1)
+    scale.Parent = guiObject
 end
 
 -- ===== HELPERS =====
@@ -1375,10 +1384,18 @@ local function startCoordination()
         local startupAt = os.clock()
         while teamEnv.WipCoordinationGeneration == coordinationGeneration do
             if coordination.url ~= "" and coordination.token ~= "" then
-                local state, err = teamRequest("GET", "/state")
+                local state, err = teamRequest("GET", "/state?user=" .. tostring(LocalPlayer.UserId))
                 if state and state.roster and type(state.roster.members) == "table" then
                     coordination.presence = state.presence
                     coordination.presenceReceivedAt = os.clock()
+                    -- pairing mode: the server answers with this account's own group as the roster
+                    local assignment = type(state.assignment) == "table" and state.assignment or nil
+                    local label = assignment and (tostring(assignment.role) .. " / " .. tostring(assignment.status)) or nil
+                    if label ~= coordination.assignmentLabel then
+                        coordination.assignmentLabel = label
+                        coordination.assignment = assignment
+                        if label then teamLog("pairing", "assignment: " .. label, 0) end
+                    end
                     local received = {}
                     for id, index in pairs(state.roster.members) do received[tonumber(id)] = index end
                     if not coordination.editing then
@@ -1386,7 +1403,9 @@ local function startCoordination()
                         teamLeader = tonumber(state.roster.leader)
                     end
                     local remoteLeader = tonumber(state.roster.leader)
+                    -- pairing mode: every account heartbeats (that is how it gets seated in a group)
                     local registered = received[LocalPlayer.UserId] ~= nil
+                        or (type(state.assignment) == "table" and state.assignment.mode == "pairing")
                     -- Restart-dungeon request (panel button / [R] -> POST /restart).
                     -- Every bot sees the same counter in /state and leaves its dungeon.
                     local restart = state.restart
@@ -1421,8 +1440,11 @@ local function startCoordination()
                         -- only "ready" once it has spent its PetShards (no affordable
                         -- egg left) or owns the desired pet (Fast.hatchPending=false)
                         local hatchReady = not (game.PlaceId == 5712833750 and Fast.hatchPending ~= false)
+                        local myLevelValue = LocalPlayer:FindFirstChild("leaderstats") and LocalPlayer.leaderstats:FindFirstChild("Level")
+                        local myLevel = myLevelValue and tonumber(myLevelValue.Value) or nil
                         local heartbeat, hbErr = teamRequest("POST", "/heartbeat", {
                             user_id = tostring(LocalPlayer.UserId), place = game.PlaceId, job = game.JobId, ready = (not not loaded) and hatchReady,
+                            level = (myLevel and myLevel >= 1 and myLevel <= 10000000) and math.floor(myLevel) or nil,
                             debug = { bot = botEnabled, follow = followEnabled, phase = coordination.phase or "starting",
                                 allowPublic = usePublicEnabled, deniedServer = coordination.deniedServer, publicJob = coordination.publicJob,
                                 privateTest = privateTestEnabled, launchPrivate = coordination.launchPrivate,
@@ -1963,6 +1985,7 @@ local function buildTeamUI()
     frame.Active = true
     frame.Draggable = true
     frame.Parent = gui
+    applyScreenScale(frame)
 
     local title = Instance.new("TextLabel")
     title.Size = UDim2.new(1, 0, 0, 24)
@@ -3363,6 +3386,7 @@ local function initControls()
     panel.Active = true
     panel.Draggable = true
     panel.Parent = gui
+    applyScreenScale(panel)
 
     local lbl = Instance.new("TextLabel")
     lbl.Size = UDim2.new(1, 0, 0, 22)
