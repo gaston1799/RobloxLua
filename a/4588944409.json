@@ -1,12 +1,12 @@
 {
   "userId": 4588944409,
   "displayName": "AA_xRebuilt",
-  "status": "in-game",
-  "placeId": 123533929127556,
-  "jobId": "4aff728f-03eb-489c-bcb8-55afbad138c4",
-  "join": "roblox://placeId=123533929127556&gameInstanceId=4aff728f-03eb-489c-bcb8-55afbad138c4",
+  "status": "online",
+  "placeId": null,
+  "jobId": null,
+  "join": null,
   "follow": "roblox://followUserId=4588944409",
-  "web": "https://www.roblox.com/games/start?placeId=123533929127556&gameInstanceId=4aff728f-03eb-489c-bcb8-55afbad138c4",
-  "location": "Axolotl Bay",
-  "updatedAt": 1798699847193
+  "web": null,
+  "location": "Website",
+  "updatedAt": 1798700447186
 }
