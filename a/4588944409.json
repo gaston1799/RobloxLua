@@ -1,12 +1,12 @@
 {
   "userId": 4588944409,
   "displayName": "AA_xRebuilt",
-  "status": "online",
-  "placeId": null,
-  "jobId": null,
-  "join": null,
+  "status": "in-game",
+  "placeId": 5712833750,
+  "jobId": "dc278d2f-74d3-49d6-9f37-44d24fe0dc55",
+  "join": "roblox://placeId=5712833750&gameInstanceId=dc278d2f-74d3-49d6-9f37-44d24fe0dc55",
   "follow": "roblox://followUserId=4588944409",
-  "web": null,
-  "location": "Website",
-  "updatedAt": 1798777986964
+  "web": "https://www.roblox.com/games/start?placeId=5712833750&gameInstanceId=dc278d2f-74d3-49d6-9f37-44d24fe0dc55",
+  "location": "Animal Simulator [🦖 DUNGEONS & DINOS]",
+  "updatedAt": 1798778047059
 }
