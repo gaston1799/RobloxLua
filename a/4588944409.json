@@ -1,12 +1,12 @@
 {
   "userId": 4588944409,
   "displayName": "AA_xRebuilt",
-  "status": "offline",
-  "placeId": null,
-  "jobId": null,
-  "join": null,
+  "status": "in-game",
+  "placeId": 5712833750,
+  "jobId": "a98aa7d7-c809-4ff0-ad4c-a808be92981a",
+  "join": "roblox://placeId=5712833750&gameInstanceId=a98aa7d7-c809-4ff0-ad4c-a808be92981a",
   "follow": "roblox://followUserId=4588944409",
-  "web": null,
-  "location": "Website",
-  "updatedAt": 1798867229598
+  "web": "https://www.roblox.com/games/start?placeId=5712833750&gameInstanceId=a98aa7d7-c809-4ff0-ad4c-a808be92981a",
+  "location": "Animal Simulator [🐺 DOOM WOLF]",
+  "updatedAt": 1798867289666
 }
